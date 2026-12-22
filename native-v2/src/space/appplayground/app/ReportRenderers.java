@@ -40,7 +40,7 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Native report renderers for all 8 App Playground lanes. Zero WebView.
+ * Native report renderers for all App Playground lanes. Zero WebView.
  */
 public final class ReportRenderers {
     public interface ReturnActions {
@@ -1040,6 +1040,411 @@ public final class ReportRenderers {
         UiKit.addGap(ctx, listCard, 8);
         GenericRenderer.renderInto(ctx, listCard, "cases", cases, 0);
         root.addView(listCard, UiKit.matchWrap(UiKit.dp(ctx, 10)));
+    }
+
+    // ---- 5b. CLAIMS AND PAYOUTS (UA) v2: united_pay_claims_v2 ---------------
+    // Native mirror of client.js claimsV2(): always-visible SNAPSHOT, Active /
+    // Archived segmented slider, per-view snapshot, row list with per-row
+    // Archive / Restore buttons (newest v2 report only, fingerprints required).
+
+    public interface ClaimActions {
+        /** User picked a side ("active" / "archived"). */
+        void onClaimsSide(String side);
+        /** Archive (active row) or restore (archived row) one claim. */
+        void onClaimMove(String direction, int sourceIndex, String fingerprint);
+    }
+
+    /** UI state owned by the activity so it survives re-render / refresh. */
+    public static final class ClaimsUiState {
+        public final String side;
+        public final String busyFingerprint;
+        public final String errFingerprint;
+        public final String errMessage;
+        public ClaimsUiState(String side, String busyFingerprint, String errFingerprint, String errMessage) {
+            this.side = Models.SIDE_ARCHIVED.equals(side) ? Models.SIDE_ARCHIVED : Models.SIDE_ACTIVE;
+            this.busyFingerprint = busyFingerprint;
+            this.errFingerprint = errFingerprint;
+            this.errMessage = errMessage;
+        }
+    }
+
+    private static final String[] CLAIM_TITLE_KEYS = {
+            "claim", "title", "name", "description", "item", "claim_type", "type", "category",
+            "reason", "trip", "flight", "pairing", "case", "case_name"};
+    private static final String[] CLAIM_PILL_KEYS = {"status", "severity", "state", "verdict", "flag"};
+
+    public static void renderClaimsV2(Context ctx, LinearLayout root, Models.ReportRow row, boolean wide,
+                                      boolean isNewestV2, ClaimsUiState st, ClaimActions actions) {
+        JSONObject x = row.data != null ? row.data : new JSONObject();
+        Models.ClaimsView v = Models.claimsView(row, isNewestV2);
+        String side = st.side;
+        boolean archivedSide = Models.SIDE_ARCHIVED.equals(side);
+
+        // 1. Always-visible SNAPSHOT
+        LinearLayout snap = UiKit.card(ctx, 14);
+        snap.setContentDescription("Claims snapshot");
+        snap.addView(UiKit.eyebrow(ctx, "SNAPSHOT", UiKit.GREEN));
+        snap.addView(UiKit.h2(ctx, "Claims and payouts at a glance"));
+        List<View> kpis = new ArrayList<>();
+        kpis.add(UiKit.kpiCard(ctx, "Total claimed", Models.usdOrDash(v.totalClaimed), "Active + Archived", 0));
+        kpis.add(UiKit.kpiCard(ctx, "Total paid", Models.usdOrDash(v.totalPaid), "Active + Archived", UiKit.GOOD_FG));
+        kpis.add(UiKit.kpiCard(ctx, "Active · open / unpaid", Models.usdOrDash(v.activeAmount), claimsN(v.activeCount), UiKit.WARN_FG));
+        kpis.add(UiKit.kpiCard(ctx, "Archived · paid", Models.usdOrDash(v.archivedAmount), claimsN(v.archivedCount), UiKit.GREEN));
+        int extras = 0;
+        for (Models.ClaimsSummaryExtra e : v.summary.extra) {
+            if (extras++ >= 8) break;
+            Double amt = Models.claimAmount(e.value);
+            String val = Models.isMoneyKey(e.key) && amt != null ? Models.fmtUsd(amt)
+                    : Models.isFiniteDouble(e.value) ? Models.fmtNum(((Number) e.value).doubleValue(), 2)
+                    : DisplayText.of(e.value);
+            kpis.add(UiKit.kpiCard(ctx, e.label, val, null, 0));
+        }
+        addKpiGrid(ctx, snap, kpis, wide ? 4 : 2, 8);
+        root.addView(snap, UiKit.matchWrap(0));
+
+        // 2. Segmented slider toggle: Active (N) | Archived (M)
+        root.addView(claimsSegment(ctx, side, v.active.size(), v.archived.size(), actions),
+                UiKit.matchWrap(UiKit.dp(ctx, 12)));
+
+        // 3. Per-view snapshot (always live from that folder's rows)
+        LinearLayout vs = UiKit.card(ctx, 14);
+        vs.setContentDescription(archivedSide ? "Archived view snapshot" : "Active view snapshot");
+        vs.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        vs.addView(UiKit.eyebrow(ctx, archivedSide ? "ARCHIVED VIEW" : "ACTIVE VIEW", archivedSide ? UiKit.GREEN : UiKit.WARN_FG));
+        List<View> vk = new ArrayList<>();
+        if (archivedSide) {
+            vk.add(UiKit.kpiCard(ctx, "Amount requested", Models.fmtUsd(v.archivedRequested), "Sum of amount claimed", 0));
+            vk.add(UiKit.kpiCard(ctx, "Amount paid", Models.fmtUsd(v.archivedPaid), "Sum of amount paid", UiKit.GOOD_FG));
+            vk.add(UiKit.kpiCard(ctx, "Archived items", Models.fmtNum(v.archived.size(), 0), "Verified paid", 0));
+        } else {
+            vk.add(UiKit.kpiCard(ctx, "Amount requested", Models.fmtUsd(v.activeRequested), "Sum of amount claimed", 0));
+            vk.add(UiKit.kpiCard(ctx, "Active items", Models.fmtNum(v.active.size(), 0), "Open / unpaid", 0));
+        }
+        addKpiGrid(ctx, vs, vk, wide ? vk.size() : 2, 8);
+        root.addView(vs, UiKit.matchWrap(UiKit.dp(ctx, 12)));
+
+        // 4. Row list for the selected side
+        List<Models.ClaimRow> list = v.side(side);
+        LinearLayout panel = UiKit.card(ctx, 14);
+        panel.addView(UiKit.h2(ctx, archivedSide ? "Archived claims" : "Active claims"));
+        panel.addView(UiKit.muted(ctx, (archivedSide ? "Verified paid" : "Open, unpaid or not yet verified")
+                + " · " + claimsN(list.size())));
+        boolean errOnRow = false;
+        if (st.errFingerprint != null) {
+            for (Models.ClaimRow c : list) if (st.errFingerprint.equals(c.fingerprint)) { errOnRow = true; break; }
+        }
+        if (st.errMessage != null && !errOnRow) {
+            TextView err = claimErrText(ctx, st.errMessage);
+            panel.addView(err, UiKit.matchWrap(UiKit.dp(ctx, 8)));
+        }
+        if (list.isEmpty()) {
+            TextView empty = UiKit.muted(ctx, archivedSide
+                    ? "No archived claims yet. Verified paid claims will appear here."
+                    : "No active claims. Everything open has been paid and verified.");
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(UiKit.dp(ctx, 8), UiKit.dp(ctx, 18), UiKit.dp(ctx, 8), UiKit.dp(ctx, 12));
+            panel.addView(empty, UiKit.matchWrap(0));
+        } else {
+            List<String> cols = new ArrayList<>();
+            for (Models.ClaimRow c : list) {
+                Iterator<String> it = c.row.keys();
+                while (it.hasNext()) { String k = it.next(); if (!cols.contains(k)) cols.add(k); }
+            }
+            String dir = archivedSide ? "restore" : "archive";
+            for (int i = 0; i < list.size(); i++) {
+                Models.ClaimRow c = list.get(i);
+                String err = st.errMessage != null && c.fingerprint != null && c.fingerprint.equals(st.errFingerprint)
+                        ? st.errMessage : null;
+                panel.addView(claimRowCard(ctx, c, cols, wide, v.movable ? dir : null, st.busyFingerprint, err, actions),
+                        UiKit.matchWrap(UiKit.dp(ctx, i == 0 ? 10 : 8)));
+            }
+        }
+        root.addView(panel, UiKit.matchWrap(UiKit.dp(ctx, 12)));
+
+        // 5. Highlights / Notes, then anything else the bot sent ("More")
+        String[][] notes = {{"highlights", "Highlights"}, {"notes", "Notes"}};
+        for (String[] n : notes) {
+            Object nv = x.opt(n[0]);
+            if (nv == null || nv == JSONObject.NULL) continue;
+            if (nv instanceof String && ((String) nv).isEmpty()) continue;
+            if (nv instanceof JSONArray && ((JSONArray) nv).length() == 0) continue;
+            LinearLayout nc = UiKit.card(ctx, 14);
+            nc.addView(UiKit.h2(ctx, n[1]));
+            UiKit.addGap(ctx, nc, 6);
+            richText(ctx, nc, n[0], nv);
+            root.addView(nc, UiKit.matchWrap(UiKit.dp(ctx, 12)));
+        }
+        JSONObject more = new JSONObject();
+        Iterator<String> it = x.keys();
+        while (it.hasNext()) {
+            String k = it.next();
+            Object mv = x.opt(k);
+            if (Models.CLAIMS_KNOWN.contains(k) || mv == null || mv == JSONObject.NULL) continue;
+            try { more.put(k, mv); } catch (Exception ignored) {}
+        }
+        if (more.length() > 0) {
+            LinearLayout mc = UiKit.card(ctx, 14);
+            mc.addView(UiKit.h2(ctx, "More"));
+            UiKit.addGap(ctx, mc, 8);
+            GenericRenderer.renderInto(ctx, mc, "more", more, 0);
+            root.addView(mc, UiKit.matchWrap(UiKit.dp(ctx, 12)));
+        }
+    }
+
+    private static String claimsN(double c) {
+        return Models.fmtNum(c, 0) + " claim" + (c == 1 ? "" : "s");
+    }
+
+    private static TextView claimErrText(Context ctx, String msg) {
+        TextView t = new TextView(ctx);
+        t.setText(msg);
+        t.setTextColor(UiKit.BAD_FG);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        t.setBackground(UiKit.roundRect(UiKit.BAD_BG, Color.TRANSPARENT, 0, UiKit.dp(ctx, 10)));
+        t.setPadding(UiKit.dp(ctx, 10), UiKit.dp(ctx, 7), UiKit.dp(ctx, 10), UiKit.dp(ctx, 7));
+        t.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_ASSERTIVE);
+        return t;
+    }
+
+    /** Animated two-segment slider. The thumb slides, then the side is applied. */
+    private static View claimsSegment(final Context ctx, final String side, int activeN, int archivedN,
+                                      final ClaimActions actions) {
+        final int pad = UiKit.dp(ctx, 4);
+        final FrameLayout track = new FrameLayout(ctx);
+        track.setBackground(UiKit.roundRect(UiKit.NEUTRAL_BG, UiKit.BORDER, UiKit.dp(ctx, 1), UiKit.dp(ctx, 24)));
+        track.setPadding(pad, pad, pad, pad);
+        final View thumb = new View(ctx);
+        thumb.setBackground(UiKit.roundRect(UiKit.NAVY, UiKit.NAVY, 0, UiKit.dp(ctx, 20)));
+        track.addView(thumb, new FrameLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout segs = new LinearLayout(ctx);
+        segs.setOrientation(LinearLayout.HORIZONTAL);
+        final boolean arch = Models.SIDE_ARCHIVED.equals(side);
+        final TextView a = segLabel(ctx, "Active", activeN, !arch);
+        final TextView b = segLabel(ctx, "Archived", archivedN, arch);
+        segs.addView(a, new LinearLayout.LayoutParams(0, UiKit.dp(ctx, 44), 1f));
+        segs.addView(b, new LinearLayout.LayoutParams(0, UiKit.dp(ctx, 44), 1f));
+        track.addView(segs, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        track.addOnLayoutChangeListener((vw, l, t, r, btm, ol, ot, or, ob) -> {
+            int half = (r - l - 2 * pad) / 2;
+            ViewGroup.LayoutParams lp = thumb.getLayoutParams();
+            if (lp.width != half) {
+                lp.width = half;
+                thumb.setLayoutParams(lp);
+            }
+            if (thumb.getTag() == null) thumb.setTranslationX(arch ? half : 0);
+        });
+
+        final View.OnClickListener pick = clicked -> {
+            final String to = clicked == b ? Models.SIDE_ARCHIVED : Models.SIDE_ACTIVE;
+            if (to.equals(side) || thumb.getTag() != null) return;
+            thumb.setTag("moving");
+            boolean toArchived = Models.SIDE_ARCHIVED.equals(to);
+            styleSeg(ctx, a, !toArchived);
+            styleSeg(ctx, b, toArchived);
+            float target = Models.SIDE_ARCHIVED.equals(to) ? thumb.getWidth() : 0;
+            thumb.animate().translationX(target).setDuration(170)
+                    .withEndAction(() -> actions.onClaimsSide(to)).start();
+        };
+        a.setOnClickListener(pick);
+        b.setOnClickListener(pick);
+        return track;
+    }
+
+    private static TextView segLabel(Context ctx, String text, int n, boolean on) {
+        TextView t = new TextView(ctx);
+        t.setText(text + " (" + Models.fmtNum(n, 0) + ")");
+        t.setGravity(Gravity.CENTER);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        t.setClickable(true);
+        t.setFocusable(true);
+        t.setContentDescription(text + ", " + n + " claim" + (n == 1 ? "" : "s"));
+        styleSeg(ctx, t, on);
+        t.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override
+            public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setClassName("android.widget.RadioButton");
+                info.setCheckable(true);
+                info.setChecked(host.isSelected());
+            }
+        });
+        return t;
+    }
+
+    private static void styleSeg(Context ctx, TextView t, boolean on) {
+        t.setSelected(on);
+        t.setTextColor(on ? Color.WHITE : UiKit.NAVY);
+    }
+
+    private static String findClaimTitle(JSONObject row) {
+        for (String k : CLAIM_TITLE_KEYS) {
+            Object v = row.opt(k);
+            if (v instanceof String && !((String) v).trim().isEmpty() && !Models.isMoneyKey(k)
+                    && ((String) v).length() <= 120) return k;
+        }
+        return null;
+    }
+
+    private static boolean isPillKey(String k) {
+        for (String p : CLAIM_PILL_KEYS) if (p.equals(k)) return true;
+        return false;
+    }
+
+    private static View claimRowCard(Context ctx, final Models.ClaimRow c, List<String> cols, boolean wide,
+                                     final String dir, String busyFp, String err, final ClaimActions actions) {
+        JSONObject row = c.row;
+        LinearLayout card = new LinearLayout(ctx);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(UiKit.roundRect(0xFFF8FAFA, UiKit.BORDER, UiKit.dp(ctx, 1), UiKit.dp(ctx, 12)));
+        int p = UiKit.dp(ctx, 12);
+        card.setPadding(p, p, p, p);
+
+        String titleKey = findClaimTitle(row);
+        String pillKey = null;
+        for (String k : CLAIM_PILL_KEYS) {
+            if (row.opt(k) instanceof String && !((String) row.opt(k)).isEmpty()) { pillKey = k; break; }
+        }
+        if (titleKey != null || pillKey != null) {
+            LinearLayout top = new LinearLayout(ctx);
+            top.setOrientation(LinearLayout.HORIZONTAL);
+            top.setGravity(Gravity.CENTER_VERTICAL);
+            TextView tv = new TextView(ctx);
+            tv.setText(titleKey != null ? DisplayText.cleanString(row.optString(titleKey)) : "");
+            tv.setTextColor(UiKit.TEXT);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+            tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            top.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            if (pillKey != null) {
+                String pv = DisplayText.cleanString(row.optString(pillKey));
+                top.addView(UiKit.pill(ctx, pv, Models.pillTone(pv)));
+            }
+            card.addView(top);
+            UiKit.addGap(ctx, card, 6);
+        }
+
+        // Short fields: 2-column grid when unfolded, one per line on the cover screen.
+        List<View> shortCells = new ArrayList<>();
+        List<View> wideCells = new ArrayList<>();
+        for (String k : cols) {
+            if (k.equals(titleKey) || k.equals(pillKey)) continue;
+            Object v = row.opt(k);
+            String label = Models.humanLabel(k);
+            if (v instanceof JSONObject || v instanceof JSONArray) {
+                LinearLayout box = new LinearLayout(ctx);
+                box.setOrientation(LinearLayout.VERTICAL);
+                box.addView(UiKit.eyebrow(ctx, label, UiKit.MUTED));
+                GenericRenderer.renderInto(ctx, box, k, v, 2);
+                wideCells.add(box);
+            } else if (v instanceof String && ((String) v).length() > 48) {
+                LinearLayout box = new LinearLayout(ctx);
+                box.setOrientation(LinearLayout.VERTICAL);
+                TextView lt = UiKit.muted(ctx, label);
+                box.addView(lt);
+                TextView body = UiKit.bodyText(ctx, DisplayText.cleanString((String) v));
+                body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                box.addView(body);
+                wideCells.add(box);
+            } else if (isPillKey(k) && v instanceof String) {
+                LinearLayout r = new LinearLayout(ctx);
+                r.setOrientation(LinearLayout.HORIZONTAL);
+                r.setGravity(Gravity.CENTER_VERTICAL);
+                TextView lt = UiKit.muted(ctx, label);
+                r.addView(lt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.42f));
+                LinearLayout w = new LinearLayout(ctx);
+                w.setGravity(Gravity.END);
+                String pv = DisplayText.cleanString((String) v);
+                w.addView(UiKit.pill(ctx, pv, Models.pillTone(pv)));
+                r.addView(w, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.58f));
+                shortCells.add(r);
+            } else {
+                shortCells.add(claimKv(ctx, label, Models.claimCellText(k, v), Models.isMoneyKey(k)));
+            }
+        }
+        int perRow = wide ? 2 : 1;
+        for (int i = 0; i < shortCells.size(); i += perRow) {
+            if (perRow == 1) {
+                card.addView(shortCells.get(i), UiKit.matchWrap(i == 0 ? 0 : UiKit.dp(ctx, 4)));
+            } else {
+                LinearLayout r = UiKit.gridRow(ctx, 16);
+                UiKit.addGridCell(ctx, r, shortCells.get(i), 16, true);
+                if (i + 1 < shortCells.size()) UiKit.addGridCell(ctx, r, shortCells.get(i + 1), 16, false);
+                else UiKit.addGridSpacer(ctx, r, 16);
+                card.addView(r, UiKit.matchWrap(i == 0 ? 0 : UiKit.dp(ctx, 4)));
+            }
+        }
+        for (View w : wideCells) card.addView(w, UiKit.matchWrap(UiKit.dp(ctx, 8)));
+
+        if (dir != null && c.fingerprint != null) {
+            if (err != null) card.addView(claimErrText(ctx, err), UiKit.matchWrap(UiKit.dp(ctx, 10)));
+            boolean busy = c.fingerprint.equals(busyFp);
+            boolean archive = "archive".equals(dir);
+            String label = busy ? (archive ? "Archiving…" : "Restoring…")
+                    : (archive ? "Archive" : "Restore · Move to Active");
+            Button btn = archive ? UiKit.outlineButton(ctx, label) : UiKit.primaryButton(ctx, label);
+            btn.setEnabled(busyFp == null);
+            if (busyFp != null) btn.setAlpha(busy ? 0.85f : 0.5f);
+            btn.setContentDescription(busy ? label : (archive ? "Archive this claim" : "Restore this claim, move to Active"));
+            final int idx = c.sourceIndex;
+            final String fp = c.fingerprint;
+            btn.setOnClickListener(vw -> {
+                vw.setEnabled(false);
+                actions.onClaimMove(dir, idx, fp);
+            });
+            LinearLayout br = new LinearLayout(ctx);
+            br.setGravity(Gravity.END);
+            br.addView(btn, new LinearLayout.LayoutParams(
+                    wide ? ViewGroup.LayoutParams.WRAP_CONTENT : ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+            card.addView(br, UiKit.matchWrap(UiKit.dp(ctx, 10)));
+        }
+        return card;
+    }
+
+    private static LinearLayout claimKv(Context ctx, String label, String value, boolean money) {
+        LinearLayout r = new LinearLayout(ctx);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        TextView k = UiKit.muted(ctx, label);
+        LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.45f);
+        klp.rightMargin = UiKit.dp(ctx, 8);
+        r.addView(k, klp);
+        TextView v = new TextView(ctx);
+        v.setText(value);
+        v.setTextColor(UiKit.TEXT);
+        v.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        v.setGravity(Gravity.END);
+        if (money) v.setTypeface(Typeface.DEFAULT_BOLD);
+        r.addView(v, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.55f));
+        return r;
+    }
+
+    /** client.js richText(): text paragraph, bullet list, table of objects, or nested display. */
+    private static void richText(Context ctx, LinearLayout target, String key, Object v) {
+        if (v instanceof String) {
+            target.addView(UiKit.bodyText(ctx, DisplayText.cleanString((String) v)));
+        } else if (v instanceof JSONArray) {
+            JSONArray a = (JSONArray) v;
+            boolean allObj = a.length() > 0;
+            for (int i = 0; i < a.length(); i++) if (a.optJSONObject(i) == null) { allObj = false; break; }
+            if (allObj) {
+                GenericRenderer.renderInto(ctx, target, key, a, 0);
+            } else {
+                for (int i = 0; i < a.length(); i++) {
+                    Object item = a.opt(i);
+                    if (item == null || item == JSONObject.NULL) continue;
+                    TextView li = UiKit.bodyText(ctx, "•  " + DisplayText.of(item));
+                    li.setPadding(0, UiKit.dp(ctx, i == 0 ? 0 : 4), 0, 0);
+                    target.addView(li);
+                }
+            }
+        } else if (v instanceof JSONObject) {
+            GenericRenderer.renderInto(ctx, target, key, v, 0);
+        } else {
+            target.addView(UiKit.bodyText(ctx, DisplayText.formatScalar(key, v)));
+        }
     }
 
     // ---- 6. USAGE -----------------------------------------------------------

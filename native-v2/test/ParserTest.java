@@ -23,6 +23,12 @@ public class ParserTest {
         return n;
     }
 
+    private static String repeat(char c, int n) {
+        StringBuilder sb = new StringBuilder(n);
+        for (int i = 0; i < n; i++) sb.append(c);
+        return sb.toString();
+    }
+
     private static void ok(String name, boolean cond) {
         if (!cond) throw new AssertionError(name + " FAILED");
         passed++;
@@ -293,6 +299,181 @@ public class ParserTest {
             ok("layout.scroll.clipToPaddingFalse", scrollBody.contains("setClipToPadding(false)"));
             ok("layout.scroll.noFadingEdge", scrollBody.contains("setVerticalFadingEdgeEnabled(false)"));
             ok("layout.noWebView", !ma.contains("android.webkit"));
+        }
+
+        // ---- v2.2.0 (PB-273): Claims and Payouts (UA) v2 Active / Archived --------
+        String fpA0 = repeat('a', 64), fpA2 = repeat('b', 64), fpR0 = repeat('c', 64);
+        String claimsJson = "{\"today\":\"2026-12-22\",\"reports\":["
+                + "{\"key\":\"day/2026-12-22/united_pay_claims_v2\",\"date\":\"2026-12-22\",\"report_type\":\"united_pay_claims_v2\","
+                + "\"revision\":7,\"updated_at\":\"2026-12-22T15:00:00.000Z\",\"unread\":false,"
+                + "\"fingerprints\":{\"active_claims\":[\"" + fpA0 + "\",\"" + repeat('d', 64) + "\",\"" + fpA2 + "\"],"
+                + "\"archived_claims\":[\"" + fpR0 + "\"]},"
+                + "\"data\":{\"summary\":{\"Total Claimed\":\"$1,500.00\",\"open_count\":\"2\",\"note_text\":\"hello\",\"pending_total\":\"$9.50\"},"
+                + "\"active_claims\":[{\"claim\":\"Hotel\",\"amount_claimed\":\"$1,234.56\",\"status\":\"Submitted\"},"
+                + "\"not-an-object\","
+                + "{\"claim\":\"Meals\",\"amount_requested\":100,\"notes\":\"" + repeat('n', 60) + "\"}],"
+                + "\"archived_claims\":[{\"claim\":\"Taxi\",\"amount_claimed\":\"($20.00)\",\"amount_paid\":\"45 USD\"}],"
+                + "\"highlights\":[\"one\",\"two\"],\"notes\":\"Owner note\",\"extra_section\":{\"a\":1}}},"
+                + "{\"key\":\"day/2026-12-20/united_pay_claims\",\"date\":\"2026-12-20\",\"report_type\":\"united_pay_claims\",\"revision\":1,"
+                + "\"data\":{\"cases\":[{\"status\":\"paid\",\"expected\":10}]}}]}";
+        List<Models.ReportRow> claimRowsList = Models.parseLaneReports(claimsJson);
+        Models.ReportRow v2 = claimRowsList.get(0);
+        // detection
+        ok("claims.v2.detect", Models.isClaimsV2(v2));
+        ok("claims.v2.legacyNotV2", !Models.isClaimsV2(claimRowsList.get(1)));
+        ok("claims.v2.nullNotV2", !Models.isClaimsV2(null));
+        ok("claims.legacy.hasCases", claimRowsList.get(1).data.optJSONArray("cases") != null);
+        ok("claims.fingerprints.parsed", v2.fingerprints != null && v2.fingerprints.optJSONArray("active_claims").length() == 3);
+        ok("claims.fingerprints.absentOnLegacy", claimRowsList.get(1).fingerprints == null);
+        eq("claims.newestV2", v2.key, Models.newestOfType(claimRowsList, Models.CLAIMS_V2).key);
+        eq("claims.default.v2", v2.key, Models.claimsDefault(claimRowsList).key);
+        eq("claims.v2.label", "Active / Archived claims", Models.humanLabel("united_pay_claims_v2"));
+        // claimsDefault: a NEWER legacy day report wins (client.js claimsDefault)
+        List<Models.ReportRow> newerLegacy = Models.parseLaneReports("{\"reports\":["
+                + "{\"key\":\"day/2026-12-23/board\",\"date\":\"2026-12-23\",\"report_type\":\"board\",\"updated_at\":\"2026-12-23T10:00:00Z\",\"data\":{}},"
+                + "{\"key\":\"day/2026-12-22/united_pay_claims_v2\",\"date\":\"2026-12-22\",\"report_type\":\"united_pay_claims_v2\",\"updated_at\":\"2026-12-22T10:00:00Z\",\"data\":{}}]}");
+        eq("claims.default.newerLegacy", "day/2026-12-23/board", Models.claimsDefault(newerLegacy).key);
+        List<Models.ReportRow> olderLegacy = Models.parseLaneReports("{\"reports\":["
+                + "{\"key\":\"day/2026-12-22/board\",\"date\":\"2026-12-22\",\"report_type\":\"board\",\"data\":{}},"
+                + "{\"key\":\"day/2026-12-22/united_pay_claims_v2\",\"date\":\"2026-12-22\",\"report_type\":\"united_pay_claims_v2\",\"data\":{}}]}");
+        eq("claims.default.sameDayPrefersV2", "day/2026-12-22/united_pay_claims_v2", Models.claimsDefault(olderLegacy).key);
+        eq("claims.default.noV2", "day/2026-12-23/board", Models.claimsDefault(newerLegacy.subList(0, 1)).key);
+
+        // amount parsing (database.js claimAmount)
+        eq("amt.dollarComma", 1234.56, Models.claimAmount("$1,234.56"));
+        eq("amt.plain", 1234.0, Models.claimAmount("1234"));
+        eq("amt.negDollar", -5.0, Models.claimAmount("-$5"));
+        eq("amt.paren", -5.0, Models.claimAmount("($5.00)"));
+        eq("amt.usdSuffix", 12.5, Models.claimAmount("12.50 USD"));
+        eq("amt.usdPrefix", 7.0, Models.claimAmount("USD 7"));
+        eq("amt.number", 42.0, Models.claimAmount(42));
+        eq("amt.text", null, Models.claimAmount("pending"));
+        eq("amt.empty", null, Models.claimAmount(""));
+        eq("amt.null", null, Models.claimAmount(null));
+        eq("amt.nan", null, Models.claimAmount(Double.NaN));
+        eq("amt.bool", null, Models.claimAmount(Boolean.TRUE));
+        eq("amt.twoDots", null, Models.claimAmount("1.2.3"));
+
+        // money column detection (client.js MONEY_COL)
+        ok("money.amount_claimed", Models.isMoneyKey("amount_claimed"));
+        ok("money.total_paid", Models.isMoneyKey("total_paid"));
+        ok("money.not.claims_count", !Models.isMoneyKey("active_count"));
+        ok("money.not.pay_rate", !Models.isMoneyKey("pay_rate"));
+        ok("money.not.claim_id", !Models.isMoneyKey("claim_id"));
+        eq("cell.money", "$1,234.56", Models.claimCellText("amount_claimed", "$1,234.56"));
+        eq("cell.moneyNum", "$100.00", Models.claimCellText("amount_paid", 100));
+        eq("cell.null", "—", Models.claimCellText("amount_paid", JSONObject.NULL));
+
+        // summary alias resolution + fallback from rows
+        Models.ClaimsView cv = Models.claimsView(v2, true);
+        eq("claims.total_claimed.fromSummaryAlias", 1500.0, cv.totalClaimed);          // "Total Claimed" -> total_claimed
+        eq("claims.active_count.fromSummaryAlias", 2.0, cv.activeCount);               // open_count "2"
+        eq("claims.total_paid.fromRows", 45.0, cv.totalPaid);                          // no summary -> rows
+        eq("claims.archived_count.fromRows", 1.0, cv.archivedCount);
+        eq("claims.active_amount.fromRows", 1334.56, cv.activeAmount);                 // 1234.56 + 100
+        eq("claims.archived_amount.paidFirst", 45.0, cv.archivedAmount);
+        eq("claims.extra.count", 2, cv.summary.extra.size());                          // note_text, pending_total
+        {
+            java.util.Set<String> ek = new java.util.HashSet<>();
+            for (Models.ClaimsSummaryExtra e : cv.summary.extra) ek.add(e.key);
+            ok("claims.extra.keys", ek.contains("note_text") && ek.contains("pending_total") && !ek.contains("total_claimed"));
+        }
+        eq("claims.view.activeRequested", 1334.56, cv.activeRequested);
+        eq("claims.view.archivedRequested", -20.0, cv.archivedRequested);
+        eq("claims.view.archivedPaid", 45.0, cv.archivedPaid);
+        // archived amount falls back to claimed when no archived row has a paid amount
+        Models.ReportRow noPaid = Models.parseLaneReports("{\"reports\":[{\"key\":\"day/2026-12-22/united_pay_claims_v2\",\"report_type\":\"united_pay_claims_v2\","
+                + "\"data\":{\"active_claims\":[],\"archived_claims\":[{\"amount\":\"$30\"}]}}]}").get(0);
+        Models.ClaimsView np = Models.claimsView(noPaid, true);
+        eq("claims.archived_amount.claimedFallback", 30.0, np.archivedAmount);
+        eq("claims.totalPaid.nullWhenNone", null, np.totalPaid);
+        eq("claims.usdOrDash.null", "—", Models.usdOrDash(np.totalPaid));
+        ok("claims.noFingerprints.notMovable", !np.movable);
+        eq("claims.dateOf.fromKey", "2026-12-22", Models.dateOf(noPaid));
+        // KPI array summary shape
+        Models.ClaimsSummary arrS = Models.claimsSummary(new JSONArray(
+                "[{\"label\":\"Total paid\",\"value\":\"$2,000\"},{\"name\":\"Archived\",\"count\":4},{\"label\":\"Oldest\",\"value\":\"2026-01-01\"},{\"label\":\"x\"}]"));
+        eq("summary.array.total_paid", 2000.0, arrS.out.get("total_paid"));
+        eq("summary.array.archived_count", 4.0, arrS.out.get("archived_count"));
+        eq("summary.array.extra", 1, arrS.extra.size());
+        eq("summary.key.norm", "total_claimed", Models.summaryKey(" Total  Claimed! "));
+        eq("summary.null", 0, Models.claimsSummary(null).out.size());
+
+        // source index + fingerprint mapping (web idxOf + fingerprints[side][index])
+        eq("claims.active.rows", 2, cv.active.size());                                 // non-object skipped
+        eq("claims.active.0.idx", 0, cv.active.get(0).sourceIndex);
+        eq("claims.active.1.idx", 2, cv.active.get(1).sourceIndex);                    // index in RAW array
+        eq("claims.active.0.fp", fpA0, cv.active.get(0).fingerprint);
+        eq("claims.active.1.fp", fpA2, cv.active.get(1).fingerprint);                  // fps[2], not fps[1]
+        eq("claims.archived.0.fp", fpR0, cv.archived.get(0).fingerprint);
+        eq("claims.side.archived", cv.archived, cv.side("archived"));
+        eq("claims.side.default", cv.active, cv.side("bogus"));
+        ok("claims.newest.movable", cv.movable);
+        Models.ClaimsView notNewest = Models.claimsView(v2, false);
+        ok("claims.notNewest.noButtons", !notNewest.movable && notNewest.active.get(0).fingerprint == null);
+        List<Models.ClaimRow> badFp = Models.claimRows(new JSONArray("[{\"a\":1},{\"a\":2}]"), new JSONArray("[\"XYZ\"]"));
+        ok("claims.fp.invalidOrMissing", badFp.get(0).fingerprint == null && badFp.get(1).fingerprint == null);
+        ok("claims.fp.valid", Models.isFingerprint(fpA0) && !Models.isFingerprint("ABC") && !Models.isFingerprint(null));
+
+        // move payload JSON (database.js claimMove strict schema)
+        JSONObject mp = new JSONObject(Models.claimMovePayload("2026-12-22", 7, "archive", 2, fpA2));
+        eq("move.keys", 5, mp.length());
+        eq("move.date", "2026-12-22", mp.getString("date"));
+        eq("move.revision", 7, mp.get("revision"));
+        eq("move.direction", "archive", mp.getString("direction"));
+        eq("move.index", 2, mp.get("index"));
+        eq("move.fingerprint", fpA2, mp.getString("fingerprint"));
+        // move response -> updated report replaces the row in place
+        String moveResp = "{\"report\":{\"key\":\"day/2026-12-22/united_pay_claims_v2\",\"date\":\"2026-12-22\",\"report_type\":\"united_pay_claims_v2\","
+                + "\"revision\":8,\"unread\":false,\"fingerprints\":{\"active_claims\":[\"" + fpA0 + "\"],\"archived_claims\":[\"" + fpR0 + "\",\"" + fpA2 + "\"]},"
+                + "\"data\":{\"active_claims\":[{\"claim\":\"Hotel\",\"amount_claimed\":\"$1,234.56\"}],"
+                + "\"archived_claims\":[{\"claim\":\"Taxi\",\"amount_paid\":\"45 USD\"},{\"claim\":\"Meals\",\"amount_requested\":100}]}}}";
+        Models.ReportRow moved = Models.parseClaimMoveResponse(moveResp);
+        ok("move.resp.parsed", moved != null && moved.revision == 8 && moved.fingerprints != null);
+        List<Models.ReportRow> replaced = Models.replaceRow(claimRowsList, moved);
+        eq("move.replace.sameSize", 2, replaced.size());
+        eq("move.replace.rev", 8, replaced.get(0).revision);
+        eq("move.replace.legacyKept", claimRowsList.get(1).key, replaced.get(1).key);
+        Models.ClaimsView after = Models.claimsView(moved, true);
+        eq("move.after.activeN", 1, after.active.size());
+        eq("move.after.archivedN", 2, after.archived.size());
+        eq("move.after.archived.1.fp", fpA2, after.archived.get(1).fingerprint);
+        eq("move.resp.bad", null, Models.parseClaimMoveResponse("{\"error\":\"x\"}"));
+        eq("move.resp.notJson", null, Models.parseClaimMoveResponse("<html>"));
+
+        // ---- settlements lane metadata + all lanes (no 8 cap) ----------------
+        eq("lane.settlements.title", "Class Action Settlements", Models.laneTitle("settlements"));
+        eq("lane.settlements.subtitle", "Robo 2", Models.laneSubtitle("settlements"));
+        eq("lane.settlements.short", "Settlements", Models.laneShortTitle("settlements"));
+        ok("lane.order.fallbackNoSettlements", !Models.orderLanes(null).contains("settlements"));
+        eq("lane.order.fallback8", 8, Models.orderLanes(null).size());
+        List<String> srv10 = Arrays.asList("usage", "stock", "returns", "cards", "health", "united", "claims", "privacy", "settlements", "zeta");
+        List<String> ord = Models.orderLanes(srv10);
+        eq("lane.order.all10", 10, ord.size());
+        eq("lane.order.settlementsAfterClaims", ord.indexOf("claims") + 1, ord.indexOf("settlements"));
+        eq("lane.order.unknownLast", "zeta", ord.get(9));
+        Models.LanesState ls9 = Models.parseLanes("{\"lanes\":[\"stock\",\"returns\",\"cards\",\"health\",\"united\",\"claims\",\"privacy\",\"usage\",\"settlements\"]}");
+        eq("lanes.parse.9", 9, ls9.lanes.size());
+        eq("lanes.ordered.9", 9, Models.orderLanes(ls9.lanes).size());
+        eq("lanes.apps.keptBuiltins", 3, ls9.apps.size());
+
+        // ---- source guards ----------------------------------------------------
+        {
+            String ma = new String(java.nio.file.Files.readAllBytes(maFile.toPath()), "UTF-8");
+            String rr = new String(java.nio.file.Files.readAllBytes(new java.io.File("src/space/appplayground/app/ReportRenderers.java").toPath()), "UTF-8");
+            String ac = new String(java.nio.file.Files.readAllBytes(new java.io.File("src/space/appplayground/app/ApiClient.java").toPath()), "UTF-8");
+            String uk = new String(java.nio.file.Files.readAllBytes(new java.io.File("src/space/appplayground/app/UiKit.java").toPath()), "UTF-8");
+            ok("hub.noLaneCap", !ma.contains("lanes.subList(0, 8)") && !ma.contains("lanes.size() > 8"));
+            ok("search.noHardcoded8", !ma.contains("Loading all 8 lanes"));
+            ok("claims.v2.wired", ma.contains("ReportRenderers.renderClaimsV2(") && ma.contains("ReportRenderers.renderClaims(this, body"));
+            ok("claims.move.endpoint", ac.contains("\"/api/claims/move\"") && ac.contains("request(\"POST\", \"/api/claims/move\""));
+            ok("claims.move.originHeader", ac.contains("conn.setRequestProperty(\"Origin\", Models.ORIGIN)"));
+            ok("claims.move.toasts", ma.contains("\"Moved to Archived\"") && ma.contains("\"Moved to Active\""));
+            ok("claims.move.staleMsg", ma.contains("This list changed since it loaded. It has been refreshed; please try again."));
+            ok("claims.move.401signin", ma.contains("if (e.status == 401) {\n                        // Session expired: the normal sign-in screen.\n                        forceSignOutLocal();"));
+            ok("settlements.icon", uk.contains("case \"settlements\": return R.drawable.ic_w_settlements;"));
+            ok("settlements.drawable", new java.io.File("res/drawable/ic_w_settlements.xml").isFile());
+            ok("noWebView.renderers", !rr.contains("android.webkit") && !ac.contains("android.webkit"));
         }
 
         System.out.println("ALL_TESTS_PASSED count=" + passed + " cards_2800_parse_and_filter_ms=" + dt);

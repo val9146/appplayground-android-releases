@@ -91,6 +91,15 @@ public class MainActivity extends Activity {
     private Models.ReportRow selectedRow = null;
     private boolean searchLoading = false;
 
+    // PB-273 Claims v2 (Active / Archived): selected side survives re-render and
+    // refresh (in memory, like the web's sessionStorage); move in flight + inline error.
+    private String claimsSide = Models.SIDE_ACTIVE;
+    private String claimBusyFp = null;
+    private String claimErrFp = null;
+    private String claimErrMsg = null;
+    private ScrollView detailScroll = null;
+    private int pendingDetailScrollY = -1;
+
     // App Updates (GitHub Releases) state — survives Settings re-renders
     private UpdateChecker.Result updateResult = null;
     private boolean updateChecking = false;
@@ -366,6 +375,9 @@ public class MainActivity extends Activity {
         laneReports.clear();
         activeLane = null;
         selectedRow = null;
+        claimBusyFp = null;
+        claimErrFp = null;
+        claimErrMsg = null;
         renderLogin("Session expired. Please sign in again.");
     }
 
@@ -830,7 +842,7 @@ public class MainActivity extends Activity {
         UiKit.addGap(this, body, 8);
 
         List<View> appCards = new ArrayList<>();
-        appCards.add(buildHomeAppCard("Reports", "All 8 live report lanes",
+        appCards.add(buildHomeAppCard("Reports", "All " + orderedLanes().size() + " live report lanes",
                 R.drawable.ic_w_reports, 1, unreadTotal, () -> {
                     currentTab = Tab.REPORTS;
                     activeLane = null;
@@ -929,8 +941,8 @@ public class MainActivity extends Activity {
     private void renderReportsHubScreen() {
         boolean wide = isWide();
         boolean land = isLandscape();
+        // PB-273: show ALL lanes /api/lanes returns (no 8-lane cap).
         List<String> lanes = orderedLanes();
-        if (lanes.size() > 8) lanes = lanes.subList(0, 8);
 
         LinearLayout wrapper = new LinearLayout(this);
         wrapper.setOrientation(LinearLayout.VERTICAL);
@@ -963,8 +975,10 @@ public class MainActivity extends Activity {
         UiKit.addGap(this, wrapper, wide ? 10 : 12);
 
         if (wide) {
-            // EQUAL-WEIGHT NO-SCROLL GRID: 4x2 (landscape) or 2x4 (portrait unfolded)
-            // Every single one of the 8 report tiles fits on ONE screen with zero scrolling!
+            // EQUAL-WEIGHT GRID: 4 cols (landscape) or 2 cols (portrait unfolded).
+            // PB-273: all lanes are shown. Rows are weighted inside a fillViewport
+            // ScrollView with a minimum row height, so 8-10 lanes still fill the
+            // screen with no scrolling, and a longer list scrolls instead of clipping.
             int cols = land ? 4 : 2;
             int rows = (int) Math.ceil(lanes.size() / (double) cols);
             int gap = UiKit.dp(this, 10);
@@ -974,6 +988,7 @@ public class MainActivity extends Activity {
             for (int r = 0; r < rows; r++) {
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setMinimumHeight(UiKit.dp(this, 112));
                 for (int c = 0; c < cols; c++) {
                     int idx = r * cols + c;
                     LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
@@ -990,7 +1005,11 @@ public class MainActivity extends Activity {
                 if (r > 0) rlp.topMargin = gap;
                 grid.addView(row, rlp);
             }
-            wrapper.addView(grid, new LinearLayout.LayoutParams(
+            ScrollView gsv = newScreenScroll();
+            gsv.setFillViewport(true);
+            gsv.addView(grid, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            wrapper.addView(gsv, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
             mountScreen(wrapper);
         } else {
@@ -1084,7 +1103,7 @@ public class MainActivity extends Activity {
         return frame;
     }
 
-    // ---- REPORT DETAIL SCREEN (ALL 8 LANES) ---------------------------------
+    // ---- REPORT DETAIL SCREEN (ALL LANES) -----------------------------------
 
     private void openLane(String laneId) {
         currentTab = Tab.REPORTS;
@@ -1092,6 +1111,9 @@ public class MainActivity extends Activity {
         selectedRow = null;
         activeReportType = null;
         activeReturnFilter = "All";
+        claimErrFp = null;
+        claimErrMsg = null;
+        pendingDetailScrollY = -1;
         buildNavItems(isWide());
         renderReportDetailScreen(laneId);
         fetchLane(laneId, false);
@@ -1148,6 +1170,7 @@ public class MainActivity extends Activity {
 
     private void renderReportDetailScreen(final String laneId) {
         contentHost.removeAllViews();
+        detailScroll = null;
         boolean wide = isWide();
 
         LinearLayout page = new LinearLayout(this);
@@ -1310,6 +1333,7 @@ public class MainActivity extends Activity {
         }
 
         ScrollView sv = newScreenScroll();
+        detailScroll = sv;
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(pad, UiKit.dp(this, 10), pad, UiKit.dp(this, 24));
@@ -1370,7 +1394,21 @@ public class MainActivity extends Activity {
                 ReportRenderers.renderHealth(this, body, selectedRow, wide);
                 break;
             case "claims":
-                ReportRenderers.renderClaims(this, body, selectedRow, wide);
+                if (Models.isClaimsV2(selectedRow)) {
+                    // Buttons only on the newest v2 report (the one the server moves on).
+                    Models.ReportRow newestV2 = Models.newestOfType(rows, Models.CLAIMS_V2);
+                    boolean isNewestV2 = newestV2 != null && newestV2.key.equals(selectedRow.key);
+                    ReportRenderers.renderClaimsV2(this, body, selectedRow, wide, isNewestV2,
+                            new ReportRenderers.ClaimsUiState(claimsSide, claimBusyFp, claimErrFp, claimErrMsg),
+                            new ReportRenderers.ClaimActions() {
+                                @Override public void onClaimsSide(String side) { setClaimsSide(side); }
+                                @Override public void onClaimMove(String direction, int index, String fp) {
+                                    moveClaimRow(direction, index, fp);
+                                }
+                            });
+                } else {
+                    ReportRenderers.renderClaims(this, body, selectedRow, wide);
+                }
                 break;
             case "usage":
                 ReportRenderers.renderUsage(this, body, selectedRow, wide);
@@ -1385,6 +1423,11 @@ public class MainActivity extends Activity {
         page.addView(sv, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         mountScreen(page);
+        if (pendingDetailScrollY >= 0) {
+            final int y = pendingDetailScrollY;
+            pendingDetailScrollY = -1;
+            sv.post(() -> sv.scrollTo(0, y));
+        }
     }
 
     private Models.ReportRow pickInitialRow(String laneId, List<Models.ReportRow> rows) {
@@ -1394,7 +1437,75 @@ public class MainActivity extends Activity {
                 if (activeReportType.equals(r.reportType)) return r;
             }
         }
+        // Claims lane: prefer the v2 Active / Archived report (client.js claimsDefault).
+        if ("claims".equals(laneId)) return Models.claimsDefault(rows);
         return rows.get(0);
+    }
+
+    // ---- CLAIMS v2: Active / Archived toggle + Archive / Restore -------------
+
+    /** Re-render the report detail in place, keeping the scroll position. */
+    private void rerenderDetailKeepScroll() {
+        if (activeLane == null || currentTab != Tab.REPORTS) return;
+        if (detailScroll != null) pendingDetailScrollY = detailScroll.getScrollY();
+        renderReportDetailScreen(activeLane);
+    }
+
+    private void setClaimsSide(String side) {
+        claimsSide = Models.SIDE_ARCHIVED.equals(side) ? Models.SIDE_ARCHIVED : Models.SIDE_ACTIVE;
+        claimErrFp = null;
+        claimErrMsg = null;
+        rerenderDetailKeepScroll();
+    }
+
+    private void moveClaimRow(final String direction, final int index, final String fp) {
+        final Models.ReportRow report = selectedRow;
+        if (claimBusyFp != null || report == null || !Models.isClaimsV2(report)) return;
+        claimBusyFp = fp;
+        claimErrFp = null;
+        claimErrMsg = null;
+        rerenderDetailKeepScroll();
+        final String date = Models.dateOf(report);
+        final int revision = report.revision;
+        bg.execute(() -> {
+            try {
+                final Models.ReportRow updated = api.moveClaim(date, revision, direction, index, fp);
+                ui.post(() -> {
+                    claimBusyFp = null;
+                    List<Models.ReportRow> rows = laneReports.get("claims");
+                    if (rows != null) laneReports.put("claims", Models.replaceRow(rows, updated));
+                    if (selectedRow != null && selectedRow.key.equals(updated.key)) selectedRow = updated;
+                    rerenderDetailKeepScroll();
+                    toast("archive".equals(direction) ? "Moved to Archived" : "Moved to Active");
+                });
+            } catch (ApiClient.ApiException e) {
+                ui.post(() -> {
+                    claimBusyFp = null;
+                    if (e.status == 401) {
+                        // Session expired: the normal sign-in screen.
+                        forceSignOutLocal();
+                    } else if (e.status == 409 || e.status == 404) {
+                        claimErrFp = fp;
+                        claimErrMsg = "This list changed since it loaded. It has been refreshed; please try again.";
+                        rerenderDetailKeepScroll();
+                        if (detailScroll != null) pendingDetailScrollY = detailScroll.getScrollY();
+                        fetchLane("claims", false);
+                    } else {
+                        claimErrFp = fp;
+                        claimErrMsg = e.getMessage() == null || e.getMessage().isEmpty()
+                                ? "Could not move this claim. Try again." : e.getMessage();
+                        rerenderDetailKeepScroll();
+                    }
+                });
+            } catch (Exception e) {
+                ui.post(() -> {
+                    claimBusyFp = null;
+                    claimErrFp = fp;
+                    claimErrMsg = "Network error. Try again.";
+                    rerenderDetailKeepScroll();
+                });
+            }
+        });
     }
 
     private Button smallFilterChip(String text, boolean active) {
@@ -1428,7 +1539,7 @@ public class MainActivity extends Activity {
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
         title.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         page.addView(title);
-        page.addView(UiKit.muted(this, "Instant search across all 8 App Playground report lanes."));
+        page.addView(UiKit.muted(this, "Instant search across all " + orderedLanes().size() + " App Playground report lanes."));
 
         EditText box = UiKit.input(this, "Search tickers, returns, cards, labs, claims…");
         box.setSingleLine(true);
@@ -1451,7 +1562,7 @@ public class MainActivity extends Activity {
                 return;
             }
             if (laneReports.size() < orderedLanes().size() && searchLoading) {
-                results.addView(UiKit.muted(this, "Loading all 8 lanes… (" + laneReports.size() + "/" + orderedLanes().size() + ")"));
+                results.addView(UiKit.muted(this, "Loading all " + orderedLanes().size() + " lanes… (" + laneReports.size() + "/" + orderedLanes().size() + ")"));
             }
             int hits = 0;
             for (final String l : orderedLanes()) {
@@ -2023,11 +2134,8 @@ public class MainActivity extends Activity {
     }
 
     private List<String> orderedLanes() {
-        List<String> out = new ArrayList<>();
-        List<String> srv = lanesState != null ? lanesState.lanes : Models.LANE_ORDER;
-        for (String l : Models.LANE_ORDER) if (srv.contains(l)) out.add(l);
-        for (String l : srv) if (!out.contains(l)) out.add(l);
-        return out;
+        // Every lane /api/lanes returns (no cap); known lanes first in display order.
+        return Models.orderLanes(lanesState != null ? lanesState.lanes : null);
     }
 
     private static List<Models.AppTile> defaultApps() {

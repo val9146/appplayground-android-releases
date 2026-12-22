@@ -235,6 +235,34 @@ public final class ApiClient {
     }
 
     /**
+     * PB-273: owner manual Archive / Restore of one claims v2 row.
+     * POST /api/claims/move { date, revision, direction, index, fingerprint }
+     * with session cookie, Origin and JSON content type (see request()).
+     * Returns the updated report from { report: {..., fingerprints} }.
+     * 401 -> session cleared; 409 / 404 -> ApiException with that status
+     * (caller refreshes the claims lane).
+     */
+    public Models.ReportRow moveClaim(String date, int revision, String direction, int index,
+                                      String fingerprint) throws IOException {
+        if (!("archive".equals(direction) || "restore".equals(direction))
+                || index < 0 || !Models.isFingerprint(fingerprint) || date == null || date.isEmpty()) {
+            throw new ApiException(400, "Could not move this claim. Try again.");
+        }
+        String body = Models.claimMovePayload(date, revision, direction, index, fingerprint);
+        HttpResp r = request("POST", "/api/claims/move", body, true);
+        checkAuth(r);
+        if (r.code == 409 || r.code == 404) {
+            throw new ApiException(r.code, Models.parseErrorMessage(r.body, "Refresh the latest report"));
+        }
+        if (r.code < 200 || r.code >= 300) {
+            throw new ApiException(r.code, Models.parseErrorMessage(r.body, "Could not move this claim. Try again."));
+        }
+        Models.ReportRow updated = Models.parseClaimMoveResponse(r.body);
+        if (updated == null) throw new ApiException(500, "Could not move this claim. Try again.");
+        return updated;
+    }
+
+    /**
      * Fetches single-use 30s SSO launch URL by stopping at the 302 redirect.
      */
     public String resolveSsoLaunch(String appSlug) throws IOException {

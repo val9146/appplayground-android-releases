@@ -30,6 +30,22 @@ public final class Models {
     public static final String COOKIE_NAME = "__Host-apg";
     public static final List<String> LANE_ORDER = Arrays.asList(
             "stock", "returns", "cards", "health", "united", "claims", "privacy", "usage");
+    /**
+     * Display order only. Lanes listed here are shown ONLY when the server's
+     * /api/lanes returns them ("settlements" = PB-272 Class Action Settlements,
+     * Robo 2). Any other unknown server lane is appended after these.
+     */
+    public static final List<String> LANE_DISPLAY_ORDER = Arrays.asList(
+            "stock", "returns", "cards", "health", "united", "claims", "settlements", "privacy", "usage");
+
+    /** All server lanes (no cap), in display order, unknown lanes appended in server order. */
+    public static List<String> orderLanes(List<String> server) {
+        List<String> out = new ArrayList<>();
+        List<String> srv = server != null ? server : LANE_ORDER;
+        for (String l : LANE_DISPLAY_ORDER) if (srv.contains(l)) out.add(l);
+        for (String l : srv) if (l != null && !l.isEmpty() && !out.contains(l)) out.add(l);
+        return out;
+    }
 
     private static final String[] LABEL_KEYS = {
             "date", "day", "night", "label", "x", "week", "time", "month", "period", "timestamp"
@@ -102,10 +118,21 @@ public final class Models {
         public final JSONObject owner;
         public final JSONObject metrics;
         public final JSONObject flags;
+        /** Claims v2 only: { active_claims: [sha256...], archived_claims: [sha256...] } from GET /api/claims. */
+        public final JSONObject fingerprints;
 
         public ReportRow(String key, String date, String reportType, int revision,
                          String updatedAt, boolean unread, String from, String to, int count,
                          JSONObject data, JSONObject owner, JSONObject metrics, JSONObject flags) {
+            this(key, date, reportType, revision, updatedAt, unread, from, to, count,
+                    data, owner, metrics, flags, null);
+        }
+
+        public ReportRow(String key, String date, String reportType, int revision,
+                         String updatedAt, boolean unread, String from, String to, int count,
+                         JSONObject data, JSONObject owner, JSONObject metrics, JSONObject flags,
+                         JSONObject fingerprints) {
+            this.fingerprints = fingerprints;
             this.key = key;
             this.date = date;
             this.reportType = reportType;
@@ -306,25 +333,30 @@ public final class Models {
         for (int i = 0; i < arr.length(); i++) {
             JSONObject r = arr.optJSONObject(i);
             if (r == null) continue;
-            JSONObject data = r.optJSONObject("data");
-            if (data == null) data = new JSONObject();
-            list.add(new ReportRow(
-                    r.optString("key", ""),
-                    optStringOrNull(r, "date"),
-                    r.optString("report_type", ""),
-                    r.optInt("revision", 1),
-                    optStringOrNull(r, "updated_at"),
-                    r.optBoolean("unread", false),
-                    optStringOrNull(r, "from"),
-                    optStringOrNull(r, "to"),
-                    r.optInt("count", 0),
-                    data,
-                    r.optJSONObject("owner"),
-                    r.optJSONObject("metrics"),
-                    r.optJSONObject("flags")
-            ));
+            list.add(parseReportRow(r));
         }
         return list;
+    }
+
+    public static ReportRow parseReportRow(JSONObject r) {
+        JSONObject data = r.optJSONObject("data");
+        if (data == null) data = new JSONObject();
+        return new ReportRow(
+                r.optString("key", ""),
+                optStringOrNull(r, "date"),
+                r.optString("report_type", ""),
+                r.optInt("revision", 1),
+                optStringOrNull(r, "updated_at"),
+                r.optBoolean("unread", false),
+                optStringOrNull(r, "from"),
+                optStringOrNull(r, "to"),
+                r.optInt("count", 0),
+                data,
+                r.optJSONObject("owner"),
+                r.optJSONObject("metrics"),
+                r.optJSONObject("flags"),
+                r.optJSONObject("fingerprints")
+        );
     }
 
     public static String parseLaneToday(String json) {
@@ -558,6 +590,374 @@ public final class Models {
         return new ChartModel(title, kind, labels, series, target, unit);
     }
 
+    // ---- Claims and Payouts (UA) v2: united_pay_claims_v2 -------------------
+    // Mirrors client.js claimsV2() / database.js claimAmount + CLAIMED_KEYS /
+    // PAID_KEYS / SUMMARY_ALIASES exactly (PB-268 / PB-273).
+
+    public static final String CLAIMS_V2 = "united_pay_claims_v2";
+    public static final String SIDE_ACTIVE = "active";
+    public static final String SIDE_ARCHIVED = "archived";
+
+    public static final String[] CLAIMED_KEYS = {
+            "amount_claimed", "claimed_amount", "claimed", "claim_amount", "amount_requested", "requested_amount", "amount"};
+    public static final String[] PAID_KEYS = {
+            "amount_paid", "paid_amount", "payout", "payout_amount", "paid"};
+    /** Ordered: total_claimed, total_paid, active_count, active_amount, archived_count, archived_amount. */
+    public static final String[][] SUMMARY_ALIASES = {
+            {"total_claimed", "total_claimed", "claimed_total", "total_claim", "claimed", "total_put_in", "total_requested"},
+            {"total_paid", "total_paid", "paid_total", "paid", "total_payout", "total_received"},
+            {"active_count", "active_count", "open_count", "active_claims", "active", "open"},
+            {"active_amount", "active_amount", "open_amount", "active_total", "outstanding", "unpaid_amount"},
+            {"archived_count", "archived_count", "paid_count", "archived_claims", "archived"},
+            {"archived_amount", "archived_amount", "archived_total", "paid_claims_amount"}
+    };
+    /** Keys the web claims page renders itself; everything else goes in a "More" card. */
+    public static final List<String> CLAIMS_KNOWN = Arrays.asList(
+            "summary", "active_claims", "archived_claims", "notes", "highlights",
+            "last_updated", "updated_at", "generated_at", "timestamp", "images");
+
+    private static final java.util.regex.Pattern MONEY_RE =
+            java.util.regex.Pattern.compile("(^|_)(amount|claimed|paid|payout|total|owed|balance|pay)(_|$)");
+    private static final java.util.regex.Pattern NOT_MONEY =
+            java.util.regex.Pattern.compile("(^|_)(count|claims|items|rows|days?|hours?|rate|pct|percent|number|num|no|id)(_|$)");
+    private static final java.util.regex.Pattern HEX64 = java.util.regex.Pattern.compile("^[a-f0-9]{64}$");
+
+    public static boolean isClaimsV2(ReportRow r) {
+        return r != null && CLAIMS_V2.equals(r.reportType);
+    }
+
+    /** client.js amt() / database.js claimAmount(): numbers, or "$1,234.56", "1234", "-$5", "($5.00)", "12 USD". */
+    public static Double claimAmount(Object v) {
+        if (isFiniteDouble(v)) return ((Number) v).doubleValue();
+        if (!(v instanceof String)) return null;
+        String s = ((String) v).trim().replaceAll("(?i)usd$", "").trim();
+        boolean neg = s.matches("^\\(.*\\)$") || s.startsWith("-");
+        s = s.replaceAll("[()$,\\s-]", "").replaceAll("(?i)^usd", "");
+        if (!s.matches("^\\d+(\\.\\d+)?$")) return null;
+        double d = Double.parseDouble(s);
+        return neg ? -d : d;
+    }
+
+    /** client.js MONEY_COL: a column whose name says it holds money. */
+    public static boolean isMoneyKey(String k) {
+        if (k == null) return false;
+        return MONEY_RE.matcher(k).find() && !NOT_MONEY.matcher(k).find();
+    }
+
+    /** First usable amount on a row under any of the keys (client.js firstAmt). */
+    public static Double firstAmount(JSONObject row, String[] keys) {
+        if (row == null) return null;
+        for (String k : keys) {
+            Double n = claimAmount(row.opt(k));
+            if (n != null) return n;
+        }
+        return null;
+    }
+
+    /** Column sum, or null when no row carries a usable amount (client.js colSum). */
+    public static Double claimColSum(List<JSONObject> rows, String[] keys) {
+        double total = 0;
+        boolean any = false;
+        for (JSONObject r : rows) {
+            Double n = firstAmount(r, keys);
+            if (n != null) { total += n; any = true; }
+        }
+        return any ? Math.round(total * 100.0) / 100.0 : null;
+    }
+
+    /** client.js norm()+replaceAll(" ", "_"): summary key normaliser. */
+    public static String summaryKey(Object s) {
+        String t = java.text.Normalizer.normalize(String.valueOf(s == null ? "" : s), java.text.Normalizer.Form.NFKD)
+                .toLowerCase(Locale.US).replaceAll("[^a-z0-9]+", " ").trim();
+        return t.replace(' ', '_');
+    }
+
+    public static final class ClaimsSummaryExtra {
+        public final String label;
+        public final Object value;
+        public final String key;
+        public ClaimsSummaryExtra(String label, Object value, String key) {
+            this.label = label;
+            this.value = value;
+            this.key = key;
+        }
+    }
+
+    public static final class ClaimsSummary {
+        /** field (total_claimed, ...) -> value, only for fields the summary actually gave. */
+        public final Map<String, Double> out;
+        public final List<ClaimsSummaryExtra> extra;
+        public ClaimsSummary(Map<String, Double> out, List<ClaimsSummaryExtra> extra) {
+            this.out = out;
+            this.extra = extra;
+        }
+    }
+
+    private static Object firstDefined(JSONObject o, String... keys) {
+        for (String k : keys) {
+            if (o.has(k) && !o.isNull(k)) return o.opt(k);
+        }
+        return null;
+    }
+
+    /** client.js claimsSummary(): summary as an object or a KPI array ([{label|name|key, value}]). */
+    public static ClaimsSummary claimsSummary(Object raw) {
+        Map<String, Object> flat = new LinkedHashMap<>();
+        List<ClaimsSummaryExtra> extra = new ArrayList<>();
+        if (raw instanceof JSONArray) {
+            JSONArray a = (JSONArray) raw;
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject k = a.optJSONObject(i);
+                if (k == null) continue;
+                Object name = firstDefined(k, "key", "id", "label", "name", "metric", "title");
+                Object value = firstDefined(k, "value", "amount", "count", "total");
+                if (name == null || value == null) continue;
+                String nk = summaryKey(name);
+                flat.put(nk, value);
+                extra.add(new ClaimsSummaryExtra(String.valueOf(name), value, nk));
+            }
+        } else if (raw instanceof JSONObject) {
+            JSONObject o = (JSONObject) raw;
+            Iterator<String> it = o.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                Object v = o.opt(k);
+                String nk = summaryKey(k);
+                flat.put(nk, v);
+                extra.add(new ClaimsSummaryExtra(humanLabel(k), v, nk));
+            }
+        }
+        Map<String, Double> out = new LinkedHashMap<>();
+        java.util.Set<String> used = new java.util.HashSet<>();
+        for (String[] aliases : SUMMARY_ALIASES) {
+            for (int i = 1; i < aliases.length; i++) {
+                String a = aliases[i];
+                if (!flat.containsKey(a)) continue;
+                Double n = claimAmount(flat.get(a));
+                if (n != null) {
+                    out.put(aliases[0], n);
+                    used.add(a);
+                    break;
+                }
+            }
+        }
+        List<ClaimsSummaryExtra> keep = new ArrayList<>();
+        for (ClaimsSummaryExtra e : extra) {
+            if (used.contains(e.key)) continue;
+            if (e.value == null || e.value == JSONObject.NULL) continue;
+            if (e.value instanceof JSONObject || e.value instanceof JSONArray) continue;
+            keep.add(e);
+        }
+        return new ClaimsSummary(out, keep);
+    }
+
+    /** One displayed claim row, mapped back to its index in the raw source array. */
+    public static final class ClaimRow {
+        public final JSONObject row;
+        /** Index in data.active_claims / data.archived_claims (client.js idxOf). */
+        public final int sourceIndex;
+        /** 64-hex fingerprint for the move call, or null when no button should be shown. */
+        public final String fingerprint;
+        public ClaimRow(JSONObject row, int sourceIndex, String fingerprint) {
+            this.row = row;
+            this.sourceIndex = sourceIndex;
+            this.fingerprint = fingerprint;
+        }
+    }
+
+    /**
+     * Object rows of one folder with their source index. Non-object entries are
+     * skipped (the web filters isObj) but still count toward the source index.
+     * fps is the matching fingerprints array, or null when buttons are off.
+     */
+    public static List<ClaimRow> claimRows(JSONArray src, JSONArray fps) {
+        List<ClaimRow> out = new ArrayList<>();
+        if (src == null) return out;
+        for (int i = 0; i < src.length(); i++) {
+            JSONObject o = src.optJSONObject(i);
+            if (o == null) continue;
+            String fp = null;
+            if (fps != null && i < fps.length()) {
+                Object f = fps.opt(i);
+                if (f instanceof String && HEX64.matcher((String) f).matches()) fp = (String) f;
+            }
+            out.add(new ClaimRow(o, i, fp));
+        }
+        return out;
+    }
+
+    public static final class ClaimsView {
+        public final List<ClaimRow> active;
+        public final List<ClaimRow> archived;
+        public final ClaimsSummary summary;
+        public final Double totalClaimed;
+        public final Double totalPaid;
+        public final double activeCount;
+        public final double archivedCount;
+        public final Double activeAmount;
+        public final Double archivedAmount;
+        /** Per-view snapshot (always live from the rows). */
+        public final double activeRequested;
+        public final double archivedRequested;
+        public final double archivedPaid;
+        /** True when Archive / Restore buttons may be shown (newest v2 report with fingerprints). */
+        public final boolean movable;
+
+        ClaimsView(List<ClaimRow> active, List<ClaimRow> archived, ClaimsSummary summary,
+                   Double totalClaimed, Double totalPaid, double activeCount, double archivedCount,
+                   Double activeAmount, Double archivedAmount, double activeRequested,
+                   double archivedRequested, double archivedPaid, boolean movable) {
+            this.active = active;
+            this.archived = archived;
+            this.summary = summary;
+            this.totalClaimed = totalClaimed;
+            this.totalPaid = totalPaid;
+            this.activeCount = activeCount;
+            this.archivedCount = archivedCount;
+            this.activeAmount = activeAmount;
+            this.archivedAmount = archivedAmount;
+            this.activeRequested = activeRequested;
+            this.archivedRequested = archivedRequested;
+            this.archivedPaid = archivedPaid;
+            this.movable = movable;
+        }
+
+        public List<ClaimRow> side(String side) {
+            return SIDE_ARCHIVED.equals(side) ? archived : active;
+        }
+    }
+
+    private static List<JSONObject> rowsOf(List<ClaimRow> l) {
+        List<JSONObject> out = new ArrayList<>(l.size());
+        for (ClaimRow c : l) out.add(c.row);
+        return out;
+    }
+
+    /**
+     * Builds the claims v2 view model. isNewestV2 = the report is the newest
+     * united_pay_claims_v2 day report (the one the server moves on).
+     */
+    public static ClaimsView claimsView(ReportRow r, boolean isNewestV2) {
+        JSONObject x = r != null && r.data != null ? r.data : new JSONObject();
+        JSONObject fpObj = isNewestV2 && r != null ? r.fingerprints : null;
+        boolean movable = fpObj != null;
+        List<ClaimRow> active = claimRows(x.optJSONArray("active_claims"),
+                movable ? fpObj.optJSONArray("active_claims") : null);
+        List<ClaimRow> archived = claimRows(x.optJSONArray("archived_claims"),
+                movable ? fpObj.optJSONArray("archived_claims") : null);
+        ClaimsSummary s = claimsSummary(x.opt("summary"));
+        List<JSONObject> act = rowsOf(active), arc = rowsOf(archived);
+        List<JSONObject> all = new ArrayList<>(act);
+        all.addAll(arc);
+        Double totalClaimed = s.out.containsKey("total_claimed") ? s.out.get("total_claimed") : claimColSum(all, CLAIMED_KEYS);
+        Double totalPaid = s.out.containsKey("total_paid") ? s.out.get("total_paid") : claimColSum(all, PAID_KEYS);
+        double activeCount = s.out.containsKey("active_count") ? s.out.get("active_count") : active.size();
+        double archivedCount = s.out.containsKey("archived_count") ? s.out.get("archived_count") : archived.size();
+        Double activeAmount = s.out.containsKey("active_amount") ? s.out.get("active_amount") : claimColSum(act, CLAIMED_KEYS);
+        Double archivedAmount = s.out.get("archived_amount");
+        if (archivedAmount == null) archivedAmount = claimColSum(arc, PAID_KEYS);
+        if (archivedAmount == null) archivedAmount = claimColSum(arc, CLAIMED_KEYS);
+        Double aReq = claimColSum(act, CLAIMED_KEYS), rReq = claimColSum(arc, CLAIMED_KEYS), rPaid = claimColSum(arc, PAID_KEYS);
+        return new ClaimsView(active, archived, s, totalClaimed, totalPaid, activeCount, archivedCount,
+                activeAmount, archivedAmount, aReq == null ? 0 : aReq, rReq == null ? 0 : rReq,
+                rPaid == null ? 0 : rPaid, movable);
+    }
+
+    /** client.js newest(type): newest day/ report of a type, else any row of that type. */
+    public static ReportRow newestOfType(List<ReportRow> rows, String type) {
+        if (rows == null || type == null) return null;
+        for (ReportRow r : rows) if (type.equals(r.reportType) && r.isDaily()) return r;
+        for (ReportRow r : rows) if (type.equals(r.reportType)) return r;
+        return null;
+    }
+
+    /** client.js claimsDefault(): prefer the v2 report unless a newer non-v2 day report exists. */
+    public static ReportRow claimsDefault(List<ReportRow> rows) {
+        if (rows == null || rows.isEmpty()) return null;
+        ReportRow v2 = newestOfType(rows, CLAIMS_V2);
+        if (v2 == null) return rows.get(0);
+        String v2Stamp = claimStamp(v2), v2Date = dateOf(v2);
+        for (ReportRow r : rows) {
+            if (!r.isDaily() || CLAIMS_V2.equals(r.reportType)) continue;
+            if (claimStamp(r).compareTo(v2Stamp) > 0 && dateOf(r).compareTo(v2Date) > 0) return r;
+        }
+        return v2;
+    }
+
+    private static String claimStamp(ReportRow r) {
+        if (isNonEmpty(r.updatedAt)) return r.updatedAt;
+        return dateOf(r) + "T00:00:00Z";
+    }
+
+    /** report.date, or the date segment of a "day/YYYY-MM-DD/type" key. */
+    public static String dateOf(ReportRow r) {
+        if (r == null) return "";
+        if (isNonEmpty(r.date)) return r.date;
+        if (r.key != null) {
+            String[] p = r.key.split("/");
+            if (p.length >= 2) return p[1];
+        }
+        return "";
+    }
+
+    public static boolean isFingerprint(String fp) {
+        return fp != null && HEX64.matcher(fp).matches();
+    }
+
+    /** POST /api/claims/move body (database.js claimMove strict schema). */
+    public static String claimMovePayload(String date, int revision, String direction, int index, String fingerprint) {
+        JSONObject b = new JSONObject();
+        try {
+            b.put("date", date);
+            b.put("revision", revision);
+            b.put("direction", direction);
+            b.put("index", index);
+            b.put("fingerprint", fingerprint);
+        } catch (JSONException ignored) {}
+        return b.toString();
+    }
+
+    /** POST /api/claims/move response: { report: { key, ..., fingerprints } }. Null when malformed. */
+    public static ReportRow parseClaimMoveResponse(String json) {
+        try {
+            JSONObject rep = new JSONObject(json).optJSONObject("report");
+            if (rep == null || rep.optString("key", "").isEmpty()) return null;
+            return parseReportRow(rep);
+        } catch (JSONException e) {
+            return null;
+        }
+    }
+
+    /** Replaces the row with the same key; returns a new list (or the input if not found). */
+    public static List<ReportRow> replaceRow(List<ReportRow> rows, ReportRow updated) {
+        if (rows == null || updated == null) return rows;
+        List<ReportRow> out = new ArrayList<>(rows);
+        for (int i = 0; i < out.size(); i++) {
+            if (updated.key.equals(out.get(i).key)) {
+                out.set(i, updated);
+                return out;
+            }
+        }
+        return rows;
+    }
+
+    /** client.js claimCell() text: money columns as $1,234.56, ISO timestamps as CT stamps. */
+    public static String claimCellText(String k, Object v) {
+        if (v == null || v == JSONObject.NULL || "".equals(v)) return "—";
+        if (isMoneyKey(k)) {
+            if (isFiniteDouble(v)) return fmtUsd(((Number) v).doubleValue());
+            if (v instanceof String && claimAmount(v) != null && ((String) v).matches("(?s).*[$,.].*"))
+                return fmtUsd(claimAmount(v));
+        }
+        if (v instanceof String && ((String) v).matches("^\\d{4}-\\d{2}-\\d{2}T.*")) return fmtStamp((String) v);
+        return DisplayText.formatScalar(k, v);
+    }
+
+    /** "$1,234.56" or "—" for a missing amount (client.js usd(null)). */
+    public static String usdOrDash(Double v) {
+        return v == null ? "—" : fmtUsd(v);
+    }
+
     // ---- Lane labels & Return Track helpers ---------------------------------
 
     public static String laneTitle(String id) {
@@ -571,6 +971,7 @@ public final class Models {
             case "claims": return "Claims & Payouts";
             case "privacy": return "Privacy";
             case "usage": return "Usage";
+            case "settlements": return "Class Action Settlements";
             default: return humanLabel(id);
         }
     }
@@ -586,6 +987,7 @@ public final class Models {
             case "claims": return "Claims";
             case "privacy": return "Privacy";
             case "usage": return "Usage";
+            case "settlements": return "Settlements";
             default: return humanLabel(id);
         }
     }
@@ -601,6 +1003,7 @@ public final class Models {
             case "claims": return "UA claims & payouts";
             case "privacy": return "Broker opt-out ledger";
             case "usage": return "Weekly limits & bots";
+            case "settlements": return "Robo 2";
             default: return "Report lane";
         }
     }
@@ -613,6 +1016,7 @@ public final class Models {
             case "holding_pay": return "Holding pay";
             case "trade_board": return "Trade board";
             case "united_pay_claims": return "United pay claims";
+            case "united_pay_claims_v2": return "Active / Archived claims";
             case "hit_quicken": return "Hit Quicken";
             case "sent_out": return "Sent out";
             case "cost_basis": return "Cost basis";
