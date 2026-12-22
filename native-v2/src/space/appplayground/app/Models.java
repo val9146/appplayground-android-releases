@@ -1213,4 +1213,252 @@ public final class Models {
         for (String a : arr) if (a.equals(s)) return true;
         return false;
     }
+
+    // ---- PB-274: Class Action Settlements (Active / Archives / Delete) -------
+    // Pure Java port of the server/web settlements-model.js so ids match the
+    // web exactly. Item id = normalized name + "|" + normalized claimant;
+    // name = case_name | candidate | item | title; normalize = NFKD, lowercase,
+    // drop combining marks, non [a-z0-9] runs -> one space, trim.
+
+    public static final String SETTLE_ACTIVE = "active";
+    public static final String SETTLE_ARCHIVED = "archived";
+    public static final String SETTLE_DELETED = "deleted";
+    public static final String[][] SETTLE_SECTIONS = {
+            {"filed_active_claims", "Filed / active"},
+            {"pending_action_claims", "Pending action"},
+            {"paid_closed_claims", "Paid / closed"},
+            {"new_candidates", "New candidate"},
+            {"deadline_watch", "Deadline watch"},
+            {"not_open_yet", "Not open yet"},
+            {"dropped_skipped", "Dropped / skipped"},
+    };
+    public static final String[] SETTLE_NAME_KEYS = {"case_name", "candidate", "item", "title"};
+    private static final int SETTLE_NAME_MAX = 200, SETTLE_CLAIMANT_MAX = 120;
+    public static final int SETTLE_ID_MAX = SETTLE_NAME_MAX + 1 + SETTLE_CLAIMANT_MAX;
+    private static final java.util.regex.Pattern SETTLE_ID_RE =
+            java.util.regex.Pattern.compile("^[a-z0-9]+(?: [a-z0-9]+)*\\|(?:[a-z0-9]+(?: [a-z0-9]+)*)?$");
+
+    public static final class SettleItem {
+        public final String id;        // null when the row has no usable name
+        public final JSONObject row;
+        public final String section;   // null for data.cases rows
+        public SettleItem(String id, JSONObject row, String section) {
+            this.id = id;
+            this.row = row;
+            this.section = section;
+        }
+    }
+
+    public static String settleNorm(Object v) {
+        if (v == null || v == JSONObject.NULL) return "";
+        String s = java.text.Normalizer.normalize(String.valueOf(v), java.text.Normalizer.Form.NFKD)
+                .toLowerCase(Locale.ROOT)
+                .replaceAll("\\p{M}+", "")
+                .replaceAll("[^a-z0-9]+", " ");
+        return s.trim();
+    }
+
+    private static String settleCut(String s, int n) {
+        return s.length() > n ? s.substring(0, n).trim() : s;
+    }
+
+    public static String settleName(JSONObject row) {
+        if (row == null) return "";
+        for (String k : SETTLE_NAME_KEYS) {
+            Object v = row.opt(k);
+            if (v instanceof String && !((String) v).trim().isEmpty()) return ((String) v).trim();
+        }
+        return "";
+    }
+
+    public static String settleClaimant(JSONObject row) {
+        Object v = row == null ? null : row.opt("claimant");
+        return v instanceof String ? ((String) v).trim() : "";
+    }
+
+    public static String settleId(JSONObject row) {
+        String name = settleCut(settleNorm(settleName(row)), SETTLE_NAME_MAX);
+        if (name.isEmpty()) return null;
+        return name + "|" + settleCut(settleNorm(settleClaimant(row)), SETTLE_CLAIMANT_MAX);
+    }
+
+    public static boolean isSettleId(String v) {
+        return v != null && v.length() <= SETTLE_ID_MAX && SETTLE_ID_RE.matcher(v).matches();
+    }
+
+    /** Cards: every data.cases row, then section rows whose id is not in cases (each id once). */
+    public static List<SettleItem> settleItems(JSONObject data) {
+        List<SettleItem> out = new ArrayList<>();
+        if (data == null) return out;
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        JSONArray cases = data.optJSONArray("cases");
+        if (cases != null) {
+            for (int i = 0; i < cases.length(); i++) {
+                JSONObject r = cases.optJSONObject(i);
+                if (r == null) continue;
+                String id = settleId(r);
+                out.add(new SettleItem(id, r, null));
+                if (id != null) seen.add(id);
+            }
+        }
+        for (String[] sec : SETTLE_SECTIONS) {
+            JSONArray a = data.optJSONArray(sec[0]);
+            if (a == null) continue;
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject r = a.optJSONObject(i);
+                if (r == null) continue;
+                String id = settleId(r);
+                if (id == null || seen.contains(id)) continue;
+                seen.add(id);
+                out.add(new SettleItem(id, r, sec[1]));
+            }
+        }
+        return out;
+    }
+
+    public static String settleStateOf(Map<String, String> states, String id) {
+        if (id == null || states == null) return SETTLE_ACTIVE;
+        String s = states.get(id);
+        return SETTLE_ARCHIVED.equals(s) || SETTLE_DELETED.equals(s) ? s : SETTLE_ACTIVE;
+    }
+
+    /** {active, archived, deleted} card counts. */
+    public static int[] settleCounts(List<SettleItem> items, Map<String, String> states) {
+        int[] c = new int[3];
+        for (SettleItem it : items) {
+            String s = settleStateOf(states, it.id);
+            c[SETTLE_ARCHIVED.equals(s) ? 1 : SETTLE_DELETED.equals(s) ? 2 : 0]++;
+        }
+        return c;
+    }
+
+    public static List<SettleItem> settleSide(List<SettleItem> items, Map<String, String> states, String side) {
+        List<SettleItem> out = new ArrayList<>();
+        String want = SETTLE_ARCHIVED.equals(side) ? SETTLE_ARCHIVED : SETTLE_ACTIVE;
+        for (SettleItem it : items) if (want.equals(settleStateOf(states, it.id))) out.add(it);
+        return out;
+    }
+
+    /** States map ({id: "archived"|"deleted"}) from a JSON object; junk entries skipped. */
+    public static Map<String, String> parseSettleStates(JSONObject states) {
+        Map<String, String> m = new HashMap<>();
+        if (states == null) return m;
+        Iterator<String> it = states.keys();
+        while (it.hasNext()) {
+            String k = it.next();
+            String v = states.optString(k, "");
+            if (isSettleId(k) && (SETTLE_ARCHIVED.equals(v) || SETTLE_DELETED.equals(v))) m.put(k, v);
+        }
+        return m;
+    }
+
+    /** GET /api/settlements -> settlements_state.states (empty map when absent). */
+    public static Map<String, String> parseSettlementsState(String json) {
+        try {
+            JSONObject st = new JSONObject(json).optJSONObject("settlements_state");
+            return parseSettleStates(st == null ? null : st.optJSONObject("states"));
+        } catch (Exception e) {
+            return new HashMap<>();
+        }
+    }
+
+    /** POST /api/settlements/state response -> states map, or null when malformed. */
+    public static Map<String, String> parseSettleStateResponse(String json) {
+        try {
+            JSONObject o = new JSONObject(json);
+            if (!o.optBoolean("ok", false) || o.optJSONObject("states") == null) return null;
+            return parseSettleStates(o.getJSONObject("states"));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    public static String settleTarget(String action) {
+        if ("archive".equals(action)) return SETTLE_ARCHIVED;
+        if ("restore".equals(action)) return SETTLE_ACTIVE;
+        if ("delete".equals(action)) return SETTLE_DELETED;
+        return null;
+    }
+
+    /** Undo = the action that returns an item to its previous state. */
+    public static String settleUndoAction(String previous) {
+        if (SETTLE_ARCHIVED.equals(previous)) return "archive";
+        if (SETTLE_DELETED.equals(previous)) return "delete";
+        return "restore";
+    }
+
+    public static String settleStatePayload(String itemId, String action) {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("itemId", itemId);
+            o.put("action", action);
+        } catch (JSONException ignored) {}
+        return o.toString();
+    }
+
+    /** Returns a copy of states with id set to state ("active" removes it). */
+    public static Map<String, String> withSettleState(Map<String, String> states, String id, String state) {
+        Map<String, String> m = new HashMap<>(states == null ? new HashMap<String, String>() : states);
+        if (SETTLE_ACTIVE.equals(state)) m.remove(id);
+        else m.put(id, state);
+        return m;
+    }
+
+    /** Web SETTLE_TONE: paid good; filed / pending warn; blocked / missed bad. */
+    public static int settlePillTone(String status) {
+        String t = status == null ? "" : status.trim().toLowerCase(Locale.US);
+        if (t.equals("paid")) return 1;
+        if (t.equals("filed") || t.equals("pending")) return 2;
+        if (t.equals("blocked") || t.equals("missed")) return 3;
+        return 0;
+    }
+
+    /** Most common normalized claimant (the owner); "" when none. */
+    public static String settlePrimaryClaimant(List<SettleItem> items) {
+        Map<String, Integer> freq = new LinkedHashMap<>();
+        for (SettleItem it : items) {
+            String w = settleNorm(settleClaimant(it.row));
+            if (!w.isEmpty()) freq.put(w, (freq.containsKey(w) ? freq.get(w) : 0) + 1);
+        }
+        String best = "";
+        int n = 0;
+        for (Map.Entry<String, Integer> e : freq.entrySet()) if (e.getValue() > n) { best = e.getKey(); n = e.getValue(); }
+        return best;
+    }
+
+    /** Claimant shown when it is not the owner, or when the name appears twice. */
+    public static boolean settleShowClaimant(List<SettleItem> items, SettleItem it, String primary) {
+        String who = settleNorm(settleClaimant(it.row));
+        if (who.isEmpty()) return false;
+        if (!who.equals(primary)) return true;
+        String n = settleNorm(settleName(it.row));
+        int c = 0;
+        for (SettleItem o : items) if (settleNorm(settleName(o.row)).equals(n)) c++;
+        return c > 1;
+    }
+
+    /** Section arrays (and any other extra keys) with archived / deleted rows removed. */
+    public static JSONObject settleDetails(JSONObject data, Map<String, String> states) {
+        JSONObject out = new JSONObject();
+        if (data == null) return out;
+        Iterator<String> it = data.keys();
+        while (it.hasNext()) {
+            String k = it.next();
+            if ("summary".equals(k) || "cases".equals(k) || "notes".equals(k)) continue;
+            Object v = data.opt(k);
+            if (v == null || v == JSONObject.NULL) continue;
+            boolean section = false;
+            for (String[] s : SETTLE_SECTIONS) if (s[0].equals(k)) section = true;
+            if (section && v instanceof JSONArray) {
+                JSONArray a = (JSONArray) v, kept = new JSONArray();
+                for (int i = 0; i < a.length(); i++) {
+                    JSONObject r = a.optJSONObject(i);
+                    if (r == null || SETTLE_ACTIVE.equals(settleStateOf(states, settleId(r)))) kept.put(a.opt(i));
+                }
+                v = kept;
+            }
+            try { out.put(k, v); } catch (JSONException ignored) {}
+        }
+        return out;
+    }
 }

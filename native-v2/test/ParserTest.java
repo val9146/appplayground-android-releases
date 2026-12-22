@@ -476,6 +476,145 @@ public class ParserTest {
             ok("noWebView.renderers", !rr.contains("android.webkit") && !ac.contains("android.webkit"));
         }
 
+        // ---- v2.3.0 (PB-274): Class Action Settlements Active / Archives / Delete ----
+        // Same id rule and expectations as the server test (settlements-state.test.js).
+        eq("settle.norm.basic", "amazon return policy 2024", Models.settleNorm("  Amazon  Return-Policy (2024)! "));
+        eq("settle.norm.accents", "cafe unicode", Models.settleNorm("Caf\u00e9 \u00dcn\u00efcode"));
+        eq("settle.norm.null", "", Models.settleNorm(null));
+        eq("settle.norm.jsonNull", "", Models.settleNorm(JSONObject.NULL));
+        eq("settle.id.val", "chantix|val khazin", Models.settleId(new JSONObject("{\"case_name\":\"Chantix\",\"claimant\":\"Val Khazin\"}")));
+        eq("settle.id.ana", "chantix|ana correa", Models.settleId(new JSONObject("{\"case_name\":\"Chantix\",\"claimant\":\"Ana Correa\"}")));
+        eq("settle.id.noClaimant", "chantix|", Models.settleId(new JSONObject("{\"case_name\":\"Chantix\"}")));
+        eq("settle.id.nullClaimant", "chantix|", Models.settleId(new JSONObject("{\"case_name\":\"Chantix\",\"claimant\":null}")));
+        eq("settle.id.candidate", "new one|x", Models.settleId(new JSONObject("{\"candidate\":\"New One\",\"claimant\":\"X\"}")));
+        eq("settle.id.item", "watch item|", Models.settleId(new JSONObject("{\"item\":\"Watch Item\"}")));
+        eq("settle.id.title", "t|", Models.settleId(new JSONObject("{\"title\":\"T\"}")));
+        eq("settle.id.explicitIdIgnored", "chantix|", Models.settleId(new JSONObject("{\"id\":\"abc\",\"case_name\":\"Chantix\"}")));
+        eq("settle.id.noName", null, Models.settleId(new JSONObject("{\"status\":\"Paid\"}")));
+        eq("settle.id.punctOnly", null, Models.settleId(new JSONObject("{\"case_name\":\"!!!\"}")));
+        eq("settle.id.nonStringName", null, Models.settleId(new JSONObject("{\"case_name\":5}")));
+        JSONObject longRow = new JSONObject();
+        longRow.put("case_name", repeat('x', 900));
+        longRow.put("claimant", repeat('y', 900));
+        ok("settle.id.capped", Models.settleId(longRow).length() <= Models.SETTLE_ID_MAX && Models.isSettleId(Models.settleId(longRow)));
+        for (String good : new String[]{"a|", "a b|c d", "chantix|val khazin"}) ok("settle.isId." + good, Models.isSettleId(good));
+        for (String bad : new String[]{"", "|x", "A|b", "a|b|c", "a  b|", " a|", "a|b ", "a-b|", repeat('x', 400) + "|", null})
+            ok("settle.isId.bad." + bad, !Models.isSettleId(bad));
+
+        JSONObject sdata = new JSONObject("{\"summary\":{\"total_cases\":4},"
+                + "\"cases\":[{\"case_name\":\"Synthetic Widget Settlement\",\"claimant\":\"Owner One\",\"status\":\"Paid\",\"paid_amount\":12.5},"
+                + "{\"case_name\":\"Synthetic Widget Settlement\",\"claimant\":\"Second Person\",\"status\":\"Filed\"},"
+                + "{\"case_name\":\"Synthetic Caf\u00e9 Breach\",\"claimant\":\"Owner One\",\"status\":\"Filed\",\"deadline\":\"2027-02-01\"},"
+                + "{\"case_name\":\"Synthetic Pending Case\",\"status\":\"Pending\"}, 7, null],"
+                + "\"filed_active_claims\":[{\"case_name\":\"Synthetic Widget Settlement\",\"claimant\":\"Second Person\",\"status\":\"Filed\"}],"
+                + "\"new_candidates\":[{\"candidate\":\"Synthetic New Candidate\",\"claimant\":\"Owner One\",\"status\":\"Not filed\"}],"
+                + "\"deadline_watch\":[{\"item\":\"Synthetic Caf\u00e9 Breach\",\"notes\":\"no claimant\"}],"
+                + "\"notes\":\"Synthetic\"}");
+        List<Models.SettleItem> sitems = Models.settleItems(sdata);
+        String W1 = "synthetic widget settlement|owner one", W2 = "synthetic widget settlement|second person",
+                CAFE = "synthetic cafe breach|owner one", PEND = "synthetic pending case|";
+        eq("settle.items.count", 6, sitems.size());
+        eq("settle.items.0", W1, sitems.get(0).id);
+        eq("settle.items.1", W2, sitems.get(1).id);
+        eq("settle.items.2", CAFE, sitems.get(2).id);
+        eq("settle.items.3", PEND, sitems.get(3).id);
+        eq("settle.items.4", "synthetic new candidate|owner one", sitems.get(4).id);
+        eq("settle.items.4.section", "New candidate", sitems.get(4).section);
+        eq("settle.items.5", "synthetic cafe breach|", sitems.get(5).id);
+        eq("settle.items.5.section", "Deadline watch", sitems.get(5).section);
+        eq("settle.items.caseSection", null, sitems.get(0).section);
+        JSONObject noCases = new JSONObject(sdata.toString());
+        noCases.put("cases", new JSONArray());
+        List<Models.SettleItem> union = Models.settleItems(noCases);
+        eq("settle.union.count", 3, union.size());
+        eq("settle.union.0", W2, union.get(0).id);
+        eq("settle.items.null", 0, Models.settleItems(null).size());
+        eq("settle.items.junk", 0, Models.settleItems(new JSONObject("{\"cases\":\"nope\",\"new_candidates\":[null,3,{\"status\":\"x\"}]}")).size());
+        eq("settle.items.missingCases", 1, Models.settleItems(new JSONObject("{\"not_open_yet\":[{\"case_name\":\"Later\"}]}")).size());
+
+        String getBody = "{\"today\":\"2026-12-22\",\"reports\":[],\"settlements_state\":{\"states\":{\""
+                + W1 + "\":\"archived\",\"" + W2 + "\":\"deleted\",\"BAD|x\":\"archived\",\"ok|\":\"weird\"},"
+                + "\"counts\":{\"active\":4,\"archived\":1,\"deleted\":1},\"updated_at\":null}}";
+        java.util.Map<String, String> sstates = Models.parseSettlementsState(getBody);
+        eq("settle.state.parsedSize", 2, sstates.size());
+        eq("settle.state.archived", "archived", Models.settleStateOf(sstates, W1));
+        eq("settle.state.deleted", "deleted", Models.settleStateOf(sstates, W2));
+        eq("settle.state.default", "active", Models.settleStateOf(sstates, CAFE));
+        eq("settle.state.nullId", "active", Models.settleStateOf(sstates, null));
+        eq("settle.state.absent", 0, Models.parseSettlementsState("{\"today\":\"x\",\"reports\":[]}").size());
+        eq("settle.state.garbage", 0, Models.parseSettlementsState("not json").size());
+        int[] scount = Models.settleCounts(sitems, sstates);
+        eq("settle.counts", "4/1/1", scount[0] + "/" + scount[1] + "/" + scount[2]);
+        eq("settle.side.active", 4, Models.settleSide(sitems, sstates, "active").size());
+        eq("settle.side.archived", W1, Models.settleSide(sitems, sstates, "archived").get(0).id);
+        // Colliding rows share state; counts per card.
+        List<Models.SettleItem> dup = Models.settleItems(new JSONObject("{\"cases\":[{\"case_name\":\"Same\"},{\"case_name\":\"same!\"}]}"));
+        java.util.Map<String, String> dupState = new java.util.HashMap<>();
+        dupState.put("same|", "archived");
+        eq("settle.collide.counts", 2, Models.settleCounts(dup, dupState)[1]);
+
+        java.util.Map<String, String> resp = Models.parseSettleStateResponse("{\"ok\":true,\"itemId\":\"" + W1
+                + "\",\"state\":\"archived\",\"previous\":\"active\",\"counts\":{\"active\":5,\"archived\":1,\"deleted\":0},\"states\":{\"" + W1 + "\":\"archived\"}}");
+        ok("settle.resp.ok", resp != null && resp.size() == 1 && "archived".equals(resp.get(W1)));
+        ok("settle.resp.notOk", Models.parseSettleStateResponse("{\"ok\":false,\"states\":{}}") == null);
+        ok("settle.resp.noStates", Models.parseSettleStateResponse("{\"ok\":true}") == null);
+        ok("settle.resp.garbage", Models.parseSettleStateResponse("<html>") == null);
+        JSONObject pay = new JSONObject(Models.settleStatePayload(W1, "archive"));
+        eq("settle.payload.keys", 2, pay.length());
+        eq("settle.payload.itemId", W1, pay.getString("itemId"));
+        eq("settle.payload.action", "archive", pay.getString("action"));
+        eq("settle.target.archive", "archived", Models.settleTarget("archive"));
+        eq("settle.target.restore", "active", Models.settleTarget("restore"));
+        eq("settle.target.delete", "deleted", Models.settleTarget("delete"));
+        eq("settle.target.bad", null, Models.settleTarget("purge"));
+        eq("settle.undo.fromActive", "restore", Models.settleUndoAction("active"));
+        eq("settle.undo.fromArchived", "archive", Models.settleUndoAction("archived"));
+        eq("settle.undo.fromDeleted", "delete", Models.settleUndoAction("deleted"));
+        java.util.Map<String, String> w = Models.withSettleState(sstates, CAFE, "deleted");
+        ok("settle.with.add", "deleted".equals(w.get(CAFE)) && !sstates.containsKey(CAFE));
+        ok("settle.with.remove", !Models.withSettleState(w, CAFE, "active").containsKey(CAFE));
+        ok("settle.with.null", Models.withSettleState(null, "a|", "archived").size() == 1);
+        eq("settle.tone.paid", 1, Models.settlePillTone("Paid"));
+        eq("settle.tone.filed", 2, Models.settlePillTone(" filed "));
+        eq("settle.tone.pending", 2, Models.settlePillTone("Pending"));
+        eq("settle.tone.blocked", 3, Models.settlePillTone("Blocked"));
+        eq("settle.tone.missed", 3, Models.settlePillTone("Missed"));
+        eq("settle.tone.other", 0, Models.settlePillTone("Not open yet"));
+        eq("settle.tone.null", 0, Models.settlePillTone(null));
+        String primary = Models.settlePrimaryClaimant(sitems);
+        eq("settle.primary", "owner one", primary);
+        ok("settle.showClaimant.dupName", Models.settleShowClaimant(sitems, sitems.get(0), primary));
+        ok("settle.showClaimant.other", Models.settleShowClaimant(sitems, sitems.get(1), primary));
+        ok("settle.showClaimant.owner", !Models.settleShowClaimant(sitems, sitems.get(4), primary));
+        ok("settle.showClaimant.nameAlsoInSection", Models.settleShowClaimant(sitems, sitems.get(2), primary));
+        ok("settle.showClaimant.none", !Models.settleShowClaimant(sitems, sitems.get(3), primary));
+        JSONObject det = Models.settleDetails(sdata, sstates);
+        ok("settle.details.noCasesSummaryNotes", !det.has("cases") && !det.has("summary") && !det.has("notes"));
+        eq("settle.details.filteredDeleted", 0, det.getJSONArray("filed_active_claims").length());
+        eq("settle.details.keepActive", 1, det.getJSONArray("new_candidates").length());
+        eq("settle.details.empty", 0, Models.settleDetails(null, sstates).length());
+
+        {
+            String ma = new String(java.nio.file.Files.readAllBytes(new java.io.File("src/space/appplayground/app/MainActivity.java").toPath()), "UTF-8");
+            String rr = new String(java.nio.file.Files.readAllBytes(new java.io.File("src/space/appplayground/app/ReportRenderers.java").toPath()), "UTF-8");
+            String ac = new String(java.nio.file.Files.readAllBytes(new java.io.File("src/space/appplayground/app/ApiClient.java").toPath()), "UTF-8");
+            String sw = new String(java.nio.file.Files.readAllBytes(new java.io.File("src/space/appplayground/app/SettleSwipeRow.java").toPath()), "UTF-8");
+            String mf = new String(java.nio.file.Files.readAllBytes(new java.io.File("AndroidManifest.xml").toPath()), "UTF-8");
+            ok("settle.endpoint", ac.contains("request(\"POST\", \"/api/settlements/state\""));
+            ok("settle.lanePayloadStates", ac.contains("Models.parseSettlementsState(r.body)"));
+            ok("settle.wired", ma.contains("case \"settlements\":") && ma.contains("ReportRenderers.renderSettlements("));
+            ok("settle.optimisticRollback", ma.contains("settleFailed(id, prev,") && ma.contains("withSettleState(settleStates, id, prev)"));
+            ok("settle.undo6s", ma.contains("ui.postDelayed(undoHide, 6000)"));
+            ok("settle.401signin", ma.contains("if (e.status == 401) {\n                        forceSignOutLocal();"));
+            ok("settle.claimsStillWired", ma.contains("ReportRenderers.renderClaimsV2(") && rr.contains("\"Active\", activeN, \"Archived\", archivedN, \"claim\""));
+            ok("settle.toggleLabels", rr.contains("\"Active\", counts[0], \"Archives\", counts[1]"));
+            ok("settle.swipe.directionLock", sw.contains("Math.abs(dx) > Math.abs(dy) * 1.2f") && sw.contains("requestDisallowInterceptTouchEvent(true)"));
+            ok("settle.swipe.snapBack", sw.contains("translationX(0)"));
+            ok("settle.swipe.colors", sw.contains("ARCHIVE_COLOR") && sw.contains("RESTORE_COLOR") && sw.contains("DELETE_COLOR"));
+            ok("settle.version", mf.contains("android:versionCode=\"6\"") && mf.contains("android:versionName=\"2.3.0\""));
+            ok("settle.noWebView", !sw.contains("android.webkit") && !rr.contains("android.webkit"));
+        }
+
         System.out.println("ALL_TESTS_PASSED count=" + passed + " cards_2800_parse_and_filter_ms=" + dt);
     }
 }

@@ -1209,6 +1209,17 @@ public final class ReportRenderers {
     /** Animated two-segment slider. The thumb slides, then the side is applied. */
     private static View claimsSegment(final Context ctx, final String side, int activeN, int archivedN,
                                       final ClaimActions actions) {
+        return segmentToggle(ctx, side, "Active", activeN, "Archived", archivedN, "claim", actions::onClaimsSide);
+    }
+
+    /** Picks a side ("active" / "archived"). */
+    public interface SideListener {
+        void onSide(String side);
+    }
+
+    /** Animated two-segment slider shared by Claims (PB-273) and Settlements (PB-274). */
+    private static View segmentToggle(final Context ctx, final String side, String leftText, int activeN,
+                                      String rightText, int archivedN, String unit, final SideListener listener) {
         final int pad = UiKit.dp(ctx, 4);
         final FrameLayout track = new FrameLayout(ctx);
         track.setBackground(UiKit.roundRect(UiKit.NEUTRAL_BG, UiKit.BORDER, UiKit.dp(ctx, 1), UiKit.dp(ctx, 24)));
@@ -1220,8 +1231,8 @@ public final class ReportRenderers {
         LinearLayout segs = new LinearLayout(ctx);
         segs.setOrientation(LinearLayout.HORIZONTAL);
         final boolean arch = Models.SIDE_ARCHIVED.equals(side);
-        final TextView a = segLabel(ctx, "Active", activeN, !arch);
-        final TextView b = segLabel(ctx, "Archived", archivedN, arch);
+        final TextView a = segLabel(ctx, leftText, activeN, !arch, unit);
+        final TextView b = segLabel(ctx, rightText, archivedN, arch, unit);
         segs.addView(a, new LinearLayout.LayoutParams(0, UiKit.dp(ctx, 44), 1f));
         segs.addView(b, new LinearLayout.LayoutParams(0, UiKit.dp(ctx, 44), 1f));
         track.addView(segs, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1245,14 +1256,14 @@ public final class ReportRenderers {
             styleSeg(ctx, b, toArchived);
             float target = Models.SIDE_ARCHIVED.equals(to) ? thumb.getWidth() : 0;
             thumb.animate().translationX(target).setDuration(170)
-                    .withEndAction(() -> actions.onClaimsSide(to)).start();
+                    .withEndAction(() -> listener.onSide(to)).start();
         };
         a.setOnClickListener(pick);
         b.setOnClickListener(pick);
         return track;
     }
 
-    private static TextView segLabel(Context ctx, String text, int n, boolean on) {
+    private static TextView segLabel(Context ctx, String text, int n, boolean on, String unit) {
         TextView t = new TextView(ctx);
         t.setText(text + " (" + Models.fmtNum(n, 0) + ")");
         t.setGravity(Gravity.CENTER);
@@ -1260,7 +1271,7 @@ public final class ReportRenderers {
         t.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         t.setClickable(true);
         t.setFocusable(true);
-        t.setContentDescription(text + ", " + n + " claim" + (n == 1 ? "" : "s"));
+        t.setContentDescription(text + ", " + n + " " + unit + (n == 1 ? "" : "s"));
         styleSeg(ctx, t, on);
         t.setAccessibilityDelegate(new View.AccessibilityDelegate() {
             @Override
@@ -1445,6 +1456,333 @@ public final class ReportRenderers {
         } else {
             target.addView(UiKit.bodyText(ctx, DisplayText.formatScalar(key, v)));
         }
+    }
+
+    // ---- 5c. CLASS ACTION SETTLEMENTS (PB-274) --------------------------------
+    // Native mirror of client.js settlements(): KPI snapshot, Active / Archives
+    // segmented toggle with live counts, swipeable settlement cards (right =
+    // Archive / Restore, left = Delete) with small Archive / Restore / Delete
+    // buttons as the non-gesture alternative, Notes, and a collapsed "Report
+    // details" card with archived / deleted rows hidden from the section lists.
+
+    public interface SettleActions {
+        void onSettleSide(String side);
+        /** action = archive | restore | delete. */
+        void onSettleAction(String itemId, String action, String name);
+        void onToggleNotes(String itemId);
+        void onToggleDetails();
+    }
+
+    public static final class SettleUiState {
+        public final String side;
+        public final java.util.Map<String, String> states;
+        public final Set<String> openNotes;
+        public final boolean detailsOpen;
+        public final String today;
+        public SettleUiState(String side, java.util.Map<String, String> states, Set<String> openNotes,
+                             boolean detailsOpen, String today) {
+            this.side = Models.SIDE_ARCHIVED.equals(side) ? Models.SIDE_ARCHIVED : Models.SIDE_ACTIVE;
+            this.states = states == null ? new java.util.HashMap<String, String>() : states;
+            this.openNotes = openNotes == null ? new HashSet<String>() : openNotes;
+            this.detailsOpen = detailsOpen;
+            this.today = today == null ? "" : today;
+        }
+    }
+
+    private static final String[][] SETTLE_FIELDS = {
+            {"deadline", "Deadline"},
+            {"date_filed", "Date filed"},
+            {"estimated_amount", "Estimated"},
+            {"paid_amount", "Paid"},
+            {"payout_method", "Payout method"},
+            {"confirmation_id", "Claim ID / confirmation"},
+    };
+    private static final Set<String> SETTLE_SKIP = new HashSet<>(Arrays.asList(
+            "case_name", "candidate", "item", "title", "claimant", "status", "notes", "id",
+            "deadline", "date_filed", "estimated_amount", "paid_amount", "payout_method", "confirmation_id"));
+
+    private static Double settleNum(Object v) {
+        return Models.isFiniteDouble(v) ? ((Number) v).doubleValue() : null;
+    }
+
+    public static void renderSettlements(Context ctx, LinearLayout root, Models.ReportRow row, boolean wide,
+                                         SettleUiState st, final SettleActions actions) {
+        JSONObject x = row.data != null ? row.data : new JSONObject();
+        JSONArray casesArr = x.optJSONArray("cases");
+        List<JSONObject> cases = new ArrayList<>();
+        if (casesArr != null) for (int i = 0; i < casesArr.length(); i++) {
+            JSONObject c = casesArr.optJSONObject(i);
+            if (c != null) cases.add(c);
+        }
+        JSONObject s = x.optJSONObject("summary");
+        if (s == null) s = new JSONObject();
+
+        // 1. KPI snapshot (web: Settlements at a glance)
+        LinearLayout snap = UiKit.card(ctx, 14);
+        snap.setContentDescription("Settlements snapshot");
+        snap.addView(UiKit.eyebrow(ctx, "ROBO 2", UiKit.GREEN));
+        snap.addView(UiKit.h2(ctx, "Settlements at a glance"));
+        double est = 0, paid = 0;
+        boolean hasEst = false, hasPaid = false;
+        int filed = 0, pending = 0, paidN = 0;
+        for (JSONObject c : cases) {
+            Double e = settleNum(c.opt("estimated_amount")), p = settleNum(c.opt("paid_amount"));
+            if (e != null) { est += e; hasEst = true; }
+            if (p != null) { paid += p; hasPaid = true; }
+            String status = Models.settleNorm(c.optString("status", ""));
+            if (status.equals("filed")) filed++;
+            else if (status.equals("pending")) pending++;
+            else if (status.equals("paid")) paidN++;
+        }
+        List<View> kpis = new ArrayList<>();
+        kpis.add(UiKit.kpiCard(ctx, "Cases", Models.fmtNum(pick(s, "total_cases", cases.size()), 0), null, 0));
+        kpis.add(UiKit.kpiCard(ctx, "Filed", Models.fmtNum(pick(s, "filed", filed), 0), null, UiKit.WARN_FG));
+        kpis.add(UiKit.kpiCard(ctx, "Pending", Models.fmtNum(pick(s, "pending", pending), 0), null, UiKit.WARN_FG));
+        kpis.add(UiKit.kpiCard(ctx, "Paid", Models.fmtNum(pick(s, "paid", paidN), 0), null, UiKit.GOOD_FG));
+        Double estTotal = settleNum(s.opt("estimated_total")), paidTotal = settleNum(s.opt("paid_total"));
+        kpis.add(UiKit.kpiCard(ctx, "Estimated total",
+                Models.usdOrDash(estTotal != null ? estTotal : hasEst ? Double.valueOf(est) : null), null, 0));
+        kpis.add(UiKit.kpiCard(ctx, "Paid total",
+                Models.usdOrDash(paidTotal != null ? paidTotal : hasPaid ? Double.valueOf(paid) : null), null, UiKit.GOOD_FG));
+        addKpiGrid(ctx, snap, kpis, wide ? 3 : 2, 8);
+        root.addView(snap, UiKit.matchWrap(0));
+
+        // 2. Active / Archives toggle with live counts
+        List<Models.SettleItem> items = Models.settleItems(x);
+        int[] counts = Models.settleCounts(items, st.states);
+        boolean archivedSide = Models.SIDE_ARCHIVED.equals(st.side);
+        root.addView(segmentToggle(ctx, st.side, "Active", counts[0], "Archives", counts[1], "settlement",
+                actions::onSettleSide), UiKit.matchWrap(UiKit.dp(ctx, 12)));
+
+        // 3. Card list for the selected side
+        List<Models.SettleItem> list = Models.settleSide(items, st.states, st.side);
+        LinearLayout panel = UiKit.card(ctx, 14);
+        panel.addView(UiKit.h2(ctx, archivedSide ? "Archives" : "Active settlements"));
+        panel.addView(UiKit.muted(ctx, Models.fmtNum(list.size(), 0) + " item" + (list.size() == 1 ? "" : "s")
+                + (counts[2] > 0 ? " · " + counts[2] + " deleted" : "")
+                + "  ·  " + (archivedSide ? "Swipe right to restore, left to delete"
+                : "Swipe right to archive, left to delete")));
+        if (list.isEmpty()) {
+            TextView empty = UiKit.muted(ctx, archivedSide
+                    ? "Nothing archived yet. Swipe a settlement right to archive it."
+                    : "No active settlements. Archived ones are under Archives.");
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(UiKit.dp(ctx, 8), UiKit.dp(ctx, 18), UiKit.dp(ctx, 8), UiKit.dp(ctx, 12));
+            panel.addView(empty, UiKit.matchWrap(0));
+        } else {
+            String primary = Models.settlePrimaryClaimant(items);
+            String soonLimit = "";
+            try {
+                soonLimit = java.time.LocalDate.parse(st.today).plusDays(14).toString();
+            } catch (Exception ignored) {}
+            for (int i = 0; i < list.size(); i++) {
+                Models.SettleItem it = list.get(i);
+                View card = settleCard(ctx, it, Models.settleShowClaimant(items, it, primary), archivedSide, wide,
+                        st, soonLimit, actions);
+                View rowView = card;
+                if (it.id != null) {
+                    final String id = it.id, name = nameOr(it.row);
+                    final boolean arch = archivedSide;
+                    rowView = new SettleSwipeRow(ctx, card, arch ? "Restore" : "Archive",
+                            arch ? SettleSwipeRow.RESTORE_COLOR : SettleSwipeRow.ARCHIVE_COLOR,
+                            right -> actions.onSettleAction(id, right ? (arch ? "restore" : "archive") : "delete", name));
+                }
+                panel.addView(rowView, UiKit.matchWrap(UiKit.dp(ctx, i == 0 ? 10 : 8)));
+            }
+        }
+        root.addView(panel, UiKit.matchWrap(UiKit.dp(ctx, 12)));
+
+        // 4. Notes
+        Object nv = x.opt("notes");
+        if (nv != null && nv != JSONObject.NULL && !(nv instanceof String && ((String) nv).trim().isEmpty())) {
+            LinearLayout nc = UiKit.card(ctx, 14);
+            nc.addView(UiKit.h2(ctx, "Notes"));
+            UiKit.addGap(ctx, nc, 6);
+            richText(ctx, nc, "notes", nv);
+            root.addView(nc, UiKit.matchWrap(UiKit.dp(ctx, 12)));
+        }
+
+        // 5. Report details (collapsed; archived / deleted rows hidden)
+        JSONObject rest = Models.settleDetails(x, st.states);
+        if (rest.length() > 0) {
+            LinearLayout dc = UiKit.card(ctx, 14);
+            TextView head = UiKit.h2(ctx, (st.detailsOpen ? "\u25BE  " : "\u25B8  ") + "Report details");
+            head.setClickable(true);
+            head.setFocusable(true);
+            head.setContentDescription("Report details, " + (st.detailsOpen ? "expanded" : "collapsed"));
+            head.setOnClickListener(v -> actions.onToggleDetails());
+            dc.addView(head);
+            dc.addView(UiKit.muted(ctx, "Robo 2's section lists · archived and deleted items hidden"));
+            if (st.detailsOpen) {
+                UiKit.addGap(ctx, dc, 8);
+                GenericRenderer.renderInto(ctx, dc, "details", rest, 0);
+            }
+            root.addView(dc, UiKit.matchWrap(UiKit.dp(ctx, 12)));
+        }
+    }
+
+    private static double pick(JSONObject s, String k, double fallback) {
+        Double v = settleNum(s.opt(k));
+        return v != null ? v : fallback;
+    }
+
+    private static String nameOr(JSONObject row) {
+        String n = Models.settleName(row);
+        return n.isEmpty() ? "Untitled settlement" : n;
+    }
+
+    private static View settleCard(Context ctx, Models.SettleItem it, boolean showClaimant, boolean archivedSide,
+                                   boolean wide, SettleUiState st, String soonLimit, final SettleActions actions) {
+        JSONObject r = it.row;
+        LinearLayout card = new LinearLayout(ctx);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(UiKit.roundRect(UiKit.CARD, UiKit.BORDER, UiKit.dp(ctx, 1), UiKit.dp(ctx, 12)));
+        int p = UiKit.dp(ctx, 12);
+        card.setPadding(p, p, p, p);
+
+        // Title, claimant / section, status pill
+        LinearLayout top = new LinearLayout(ctx);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.TOP);
+        LinearLayout titles = new LinearLayout(ctx);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        TextView tv = new TextView(ctx);
+        tv.setText(DisplayText.cleanString(nameOr(r)));
+        tv.setTextColor(UiKit.TEXT);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        titles.addView(tv);
+        if (showClaimant) {
+            TextView cl = UiKit.muted(ctx, DisplayText.cleanString(Models.settleClaimant(r)));
+            cl.setTypeface(Typeface.DEFAULT_BOLD);
+            titles.addView(cl);
+        }
+        if (it.section != null) {
+            TextView sec = new TextView(ctx);
+            sec.setText(it.section.toUpperCase(Locale.US));
+            sec.setTextColor(0xFF624ACC);
+            sec.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            sec.setTypeface(Typeface.DEFAULT_BOLD);
+            titles.addView(sec);
+        }
+        top.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        String status = r.opt("status") instanceof String ? ((String) r.opt("status")).trim() : "";
+        if (!status.isEmpty()) {
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            plp.leftMargin = UiKit.dp(ctx, 8);
+            top.addView(UiKit.pill(ctx, DisplayText.cleanString(status), Models.settlePillTone(status)), plp);
+        }
+        card.addView(top);
+
+        // Fields: known ones in tracker order, then other scalar fields
+        List<View> cells = new ArrayList<>();
+        for (String[] f : SETTLE_FIELDS) {
+            Object v = r.opt(f[0]);
+            if (v == null || v == JSONObject.NULL || "".equals(v)) continue;
+            boolean money = f[0].endsWith("_amount");
+            String text = money && Models.isFiniteDouble(v) ? Models.fmtUsd(((Number) v).doubleValue())
+                    : DisplayText.formatScalar(f[0], v);
+            LinearLayout kv = claimKv(ctx, f[1], text, money);
+            if ("deadline".equals(f[0]) && v instanceof String && !soonLimit.isEmpty()
+                    && ((String) v).compareTo(st.today) >= 0 && ((String) v).compareTo(soonLimit) <= 0) {
+                TextView val = (TextView) kv.getChildAt(1);
+                val.setTextColor(UiKit.BAD_FG);
+                val.setTypeface(Typeface.DEFAULT_BOLD);
+            }
+            cells.add(kv);
+        }
+        Iterator<String> keys = r.keys();
+        while (keys.hasNext()) {
+            String k = keys.next();
+            Object v = r.opt(k);
+            if (SETTLE_SKIP.contains(k) || v == null || v == JSONObject.NULL || "".equals(v)
+                    || v instanceof JSONObject || v instanceof JSONArray) continue;
+            cells.add(claimKv(ctx, Models.humanLabel(k), DisplayText.formatScalar(k, v), false));
+        }
+        int perRow = wide ? 2 : 1;
+        for (int i = 0; i < cells.size(); i += perRow) {
+            if (perRow == 1) {
+                card.addView(cells.get(i), UiKit.matchWrap(UiKit.dp(ctx, i == 0 ? 8 : 4)));
+            } else {
+                LinearLayout gr = UiKit.gridRow(ctx, 16);
+                UiKit.addGridCell(ctx, gr, cells.get(i), 16, true);
+                if (i + 1 < cells.size()) UiKit.addGridCell(ctx, gr, cells.get(i + 1), 16, false);
+                else UiKit.addGridSpacer(ctx, gr, 16);
+                card.addView(gr, UiKit.matchWrap(UiKit.dp(ctx, i == 0 ? 8 : 4)));
+            }
+        }
+
+        // Notes (long notes collapsible)
+        String notes = r.opt("notes") instanceof String ? ((String) r.opt("notes")).trim() : "";
+        if (!notes.isEmpty()) {
+            if (notes.length() > 140 && it.id != null) {
+                final String id = it.id;
+                boolean open = st.openNotes.contains(id);
+                TextView tog = UiKit.muted(ctx, (open ? "\u25BE  Hide notes" : "\u25B8  Notes"));
+                tog.setTypeface(Typeface.DEFAULT_BOLD);
+                tog.setClickable(true);
+                tog.setFocusable(true);
+                tog.setPadding(0, UiKit.dp(ctx, 4), 0, UiKit.dp(ctx, 4));
+                tog.setOnClickListener(v -> actions.onToggleNotes(id));
+                card.addView(tog, UiKit.matchWrap(UiKit.dp(ctx, 6)));
+                if (open) {
+                    TextView body = UiKit.bodyText(ctx, DisplayText.cleanString(notes));
+                    body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                    card.addView(body, UiKit.matchWrap(UiKit.dp(ctx, 2)));
+                }
+            } else {
+                TextView body = UiKit.bodyText(ctx, DisplayText.cleanString(notes));
+                body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                card.addView(body, UiKit.matchWrap(UiKit.dp(ctx, 8)));
+            }
+        }
+
+        // Small buttons: the non-gesture alternative (and for accessibility)
+        if (it.id != null) {
+            final String id = it.id, name = nameOr(r);
+            LinearLayout acts = new LinearLayout(ctx);
+            acts.setOrientation(LinearLayout.HORIZONTAL);
+            acts.setGravity(Gravity.END);
+            Button first = archivedSide
+                    ? settleBtn(ctx, "Restore", SettleSwipeRow.RESTORE_COLOR, "Restore " + name + " to Active")
+                    : settleBtn(ctx, "Archive", SettleSwipeRow.ARCHIVE_COLOR, "Archive " + name);
+            final String firstAction = archivedSide ? "restore" : "archive";
+            first.setOnClickListener(v -> {
+                v.setEnabled(false);
+                actions.onSettleAction(id, firstAction, name);
+            });
+            Button del = settleBtn(ctx, "Delete", SettleSwipeRow.DELETE_COLOR, "Delete " + name);
+            del.setOnClickListener(v -> {
+                v.setEnabled(false);
+                actions.onSettleAction(id, "delete", name);
+            });
+            acts.addView(first);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            dlp.leftMargin = UiKit.dp(ctx, 8);
+            acts.addView(del, dlp);
+            card.addView(acts, UiKit.matchWrap(UiKit.dp(ctx, 10)));
+        }
+        return card;
+    }
+
+    private static Button settleBtn(Context ctx, String text, int color, String description) {
+        Button b = new Button(ctx);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setTextColor(color);
+        b.setBackground(UiKit.roundRect(UiKit.CARD, UiKit.BORDER, UiKit.dp(ctx, 1), UiKit.dp(ctx, 16)));
+        b.setMinHeight(UiKit.dp(ctx, 36));
+        b.setMinimumHeight(UiKit.dp(ctx, 36));
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setPadding(UiKit.dp(ctx, 14), 0, UiKit.dp(ctx, 14), 0);
+        b.setStateListAnimator(null);
+        b.setContentDescription(description);
+        return b;
     }
 
     // ---- 6. USAGE -----------------------------------------------------------

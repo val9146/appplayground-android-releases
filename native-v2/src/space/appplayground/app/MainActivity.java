@@ -100,6 +100,19 @@ public class MainActivity extends Activity {
     private ScrollView detailScroll = null;
     private int pendingDetailScrollY = -1;
 
+    // PB-274 Class Action Settlements: owner Archive / Delete state (server
+    // settlements_state, applied optimistically), selected side, expanded notes /
+    // details, and the Undo banner.
+    private Map<String, String> settleStates = new HashMap<>();
+    private String settleSide = Models.SIDE_ACTIVE;
+    private int settleBusy = 0;
+    private final Set<String> settleOpenNotes = new java.util.HashSet<>();
+    private boolean settleDetailsOpen = false;
+    private LinearLayout undoBar = null;
+    private TextView undoText = null;
+    private String undoId = null, undoPrev = null, undoName = null;
+    private final Runnable undoHide = this::hideUndoBar;
+
     // App Updates (GitHub Releases) state — survives Settings re-renders
     private UpdateChecker.Result updateResult = null;
     private boolean updateChecking = false;
@@ -378,6 +391,9 @@ public class MainActivity extends Activity {
         claimBusyFp = null;
         claimErrFp = null;
         claimErrMsg = null;
+        settleStates = new HashMap<>();
+        settleBusy = 0;
+        hideUndoBar();
         renderLogin("Session expired. Please sign in again.");
     }
 
@@ -1126,6 +1142,8 @@ public class MainActivity extends Activity {
                 ui.post(() -> {
                     laneReports.put(laneId, payload.reports);
                     laneToday.put(laneId, payload.today);
+                    // In-flight settlement changes win over an older snapshot.
+                    if ("settlements".equals(laneId) && settleBusy == 0) settleStates = payload.settleStates;
                     if (laneId.equals(activeLane) && currentTab == Tab.REPORTS) {
                         if (selectedRow == null) {
                             selectedRow = pickInitialRow(laneId, payload.reports);
@@ -1410,6 +1428,28 @@ public class MainActivity extends Activity {
                     ReportRenderers.renderClaims(this, body, selectedRow, wide);
                 }
                 break;
+            case "settlements":
+                ReportRenderers.renderSettlements(this, body, selectedRow, wide,
+                        new ReportRenderers.SettleUiState(settleSide, settleStates, settleOpenNotes,
+                                settleDetailsOpen, today),
+                        new ReportRenderers.SettleActions() {
+                            @Override public void onSettleSide(String side) {
+                                settleSide = Models.SIDE_ARCHIVED.equals(side) ? Models.SIDE_ARCHIVED : Models.SIDE_ACTIVE;
+                                rerenderDetailKeepScroll();
+                            }
+                            @Override public void onSettleAction(String id, String action, String name) {
+                                settleAct(id, action, name, false);
+                            }
+                            @Override public void onToggleNotes(String id) {
+                                if (!settleOpenNotes.remove(id)) settleOpenNotes.add(id);
+                                rerenderDetailKeepScroll();
+                            }
+                            @Override public void onToggleDetails() {
+                                settleDetailsOpen = !settleDetailsOpen;
+                                rerenderDetailKeepScroll();
+                            }
+                        });
+                break;
             case "usage":
                 ReportRenderers.renderUsage(this, body, selectedRow, wide);
                 break;
@@ -1506,6 +1546,145 @@ public class MainActivity extends Activity {
                 });
             }
         });
+    }
+
+    // ---- SETTLEMENTS (PB-274): swipe Archive / Restore / Delete + Undo ------
+
+    /**
+     * Optimistic: the card moves and counts update at once, then
+     * POST /api/settlements/state confirms. On failure the card is put back and
+     * a message is shown; 401 goes to sign-in.
+     */
+    private void settleAct(final String id, final String action, final String name, final boolean undo) {
+        final String prev = Models.settleStateOf(settleStates, id);
+        final String next = Models.settleTarget(action);
+        if (next == null || !Models.isSettleId(id) || (!undo && prev.equals(next))) return;
+        settleStates = Models.withSettleState(settleStates, id, next);
+        settleBusy++;
+        if (undo) hideUndoBar();
+        else showUndoBar(id, prev, next, name);
+        rerenderSettlements();
+        bg.execute(() -> {
+            try {
+                final Map<String, String> states = api.setSettlementState(id, action);
+                ui.post(() -> {
+                    settleBusy = Math.max(0, settleBusy - 1);
+                    if (undo) toast("Undone");
+                    if (settleBusy == 0 && !states.equals(settleStates)) {
+                        settleStates = states;
+                        rerenderSettlements();
+                    }
+                });
+            } catch (ApiClient.ApiException e) {
+                ui.post(() -> {
+                    settleBusy = Math.max(0, settleBusy - 1);
+                    if (e.status == 401) {
+                        forceSignOutLocal();
+                        return;
+                    }
+                    settleFailed(id, prev, e.getMessage() == null || e.getMessage().isEmpty()
+                            ? "Could not update this settlement. Try again." : e.getMessage());
+                });
+            } catch (Exception e) {
+                ui.post(() -> {
+                    settleBusy = Math.max(0, settleBusy - 1);
+                    settleFailed(id, prev, "Network error. The settlement was put back.");
+                });
+            }
+        });
+    }
+
+    private void settleFailed(String id, String prev, String msg) {
+        settleStates = Models.withSettleState(settleStates, id, prev);
+        if (id.equals(undoId)) hideUndoBar();
+        rerenderSettlements();
+        toast(msg);
+    }
+
+    private void rerenderSettlements() {
+        if ("settlements".equals(activeLane)) rerenderDetailKeepScroll();
+    }
+
+    /** Bottom Undo banner for ~6 s after Archive / Delete / Restore. */
+    private void showUndoBar(String id, String prev, String next, String name) {
+        undoId = id;
+        undoPrev = prev;
+        undoName = name;
+        if (undoBar == null) {
+            undoBar = new LinearLayout(this);
+            undoBar.setOrientation(LinearLayout.HORIZONTAL);
+            undoBar.setGravity(Gravity.CENTER_VERTICAL);
+            undoBar.setBackground(UiKit.roundRect(0xFF103338, 0xFF103338, 0, UiKit.dp(this, 12)));
+            undoBar.setElevation(UiKit.dp(this, 8));
+            int p = UiKit.dp(this, 8);
+            undoBar.setPadding(UiKit.dp(this, 16), p, p, p);
+            undoBar.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            undoText = new TextView(this);
+            undoText.setTextColor(Color.WHITE);
+            undoText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            undoText.setSingleLine(true);
+            undoText.setEllipsize(TextUtils.TruncateAt.END);
+            undoBar.addView(undoText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            Button undoBtn = new Button(this);
+            undoBtn.setText("Undo");
+            undoBtn.setAllCaps(false);
+            undoBtn.setTypeface(Typeface.DEFAULT_BOLD);
+            undoBtn.setTextColor(UiKit.NAVY);
+            undoBtn.setBackground(UiKit.roundRect(UiKit.LIME, UiKit.LIME, 0, UiKit.dp(this, 18)));
+            undoBtn.setMinHeight(UiKit.dp(this, 40));
+            undoBtn.setMinimumHeight(UiKit.dp(this, 40));
+            undoBtn.setPadding(UiKit.dp(this, 18), 0, UiKit.dp(this, 18), 0);
+            undoBtn.setStateListAnimator(null);
+            undoBtn.setContentDescription("Undo last settlement change");
+            undoBtn.setOnClickListener(v -> undoSettle());
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            blp.leftMargin = UiKit.dp(this, 12);
+            undoBar.addView(undoBtn, blp);
+        }
+        String what = Models.SETTLE_ARCHIVED.equals(next) ? "Archived"
+                : Models.SETTLE_DELETED.equals(next) ? "Deleted" : "Restored to Active";
+        undoText.setText(what + " · " + name);
+        // Sit just above the bottom navigation (or the screen edge).
+        int bottom = UiKit.dp(this, 12);
+        if (contentHost != null && rootFrame != null && contentHost.getHeight() > 0) {
+            int[] a = new int[2], b = new int[2];
+            contentHost.getLocationInWindow(a);
+            rootFrame.getLocationInWindow(b);
+            int gap = (b[1] + rootFrame.getHeight() - rootFrame.getPaddingBottom()) - (a[1] + contentHost.getHeight());
+            bottom += Math.max(0, gap);
+        }
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        int side = UiKit.dp(this, 12);
+        lp.setMargins(side, 0, side, bottom);
+        if (undoBar.getParent() != rootFrame) {
+            if (undoBar.getParent() instanceof ViewGroup) ((ViewGroup) undoBar.getParent()).removeView(undoBar);
+            rootFrame.addView(undoBar, lp);
+        } else {
+            undoBar.setLayoutParams(lp);
+            undoBar.bringToFront();
+        }
+        undoBar.setVisibility(View.VISIBLE);
+        ui.removeCallbacks(undoHide);
+        ui.postDelayed(undoHide, 6000);
+    }
+
+    private void hideUndoBar() {
+        ui.removeCallbacks(undoHide);
+        undoId = null;
+        undoPrev = null;
+        undoName = null;
+        if (undoBar != null) undoBar.setVisibility(View.GONE);
+    }
+
+    private void undoSettle() {
+        if (undoId == null) return;
+        String id = undoId, prev = undoPrev, name = undoName;
+        hideUndoBar();
+        // Undo = the inverse action, back to the previous state.
+        settleAct(id, Models.settleUndoAction(prev), name, true);
     }
 
     private Button smallFilterChip(String text, boolean active) {

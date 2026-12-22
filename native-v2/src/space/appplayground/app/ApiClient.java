@@ -165,9 +165,15 @@ public final class ApiClient {
     public static final class LanePayload {
         public final String today;
         public final List<Models.ReportRow> reports;
+        /** PB-274: settlements lane only ({itemId: "archived"|"deleted"}); empty elsewhere. */
+        public final Map<String, String> settleStates;
         public LanePayload(String today, List<Models.ReportRow> reports) {
+            this(today, reports, new java.util.HashMap<String, String>());
+        }
+        public LanePayload(String today, List<Models.ReportRow> reports, Map<String, String> settleStates) {
             this.today = today;
             this.reports = reports;
+            this.settleStates = settleStates;
         }
     }
 
@@ -178,7 +184,8 @@ public final class ApiClient {
             throw new ApiException(r.code, Models.parseErrorMessage(r.body, "Could not load " + Models.laneTitle(lane)));
         }
         try {
-            return new LanePayload(Models.parseLaneToday(r.body), Models.parseLaneReports(r.body));
+            return new LanePayload(Models.parseLaneToday(r.body), Models.parseLaneReports(r.body),
+                    Models.parseSettlementsState(r.body));
         } catch (Exception e) {
             throw new ApiException(500, "Could not parse " + Models.laneTitle(lane));
         }
@@ -260,6 +267,26 @@ public final class ApiClient {
         Models.ReportRow updated = Models.parseClaimMoveResponse(r.body);
         if (updated == null) throw new ApiException(500, "Could not move this claim. Try again.");
         return updated;
+    }
+
+    /**
+     * PB-274: owner Archive / Restore / Delete of one Class Action Settlements item.
+     * POST /api/settlements/state { itemId, action } with session cookie, Origin
+     * and JSON content type (see request()). Returns the server's full states map
+     * ({itemId: "archived"|"deleted"}). 401 -> session cleared.
+     */
+    public Map<String, String> setSettlementState(String itemId, String action) throws IOException {
+        if (!Models.isSettleId(itemId) || Models.settleTarget(action) == null) {
+            throw new ApiException(400, "Could not update this settlement.");
+        }
+        HttpResp r = request("POST", "/api/settlements/state", Models.settleStatePayload(itemId, action), true);
+        checkAuth(r);
+        if (r.code < 200 || r.code >= 300) {
+            throw new ApiException(r.code, Models.parseErrorMessage(r.body, "Could not update this settlement."));
+        }
+        Map<String, String> states = Models.parseSettleStateResponse(r.body);
+        if (states == null) throw new ApiException(500, "Could not update this settlement.");
+        return states;
     }
 
     /**
