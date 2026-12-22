@@ -1,0 +1,271 @@
+package space.appplayground.app;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+
+public class ParserTest {
+    private static int passed = 0;
+
+    private static void eq(String name, Object expected, Object actual) {
+        if (expected == null ? actual != null : !expected.equals(actual)) {
+            throw new AssertionError(name + " FAILED: expected=" + expected + " actual=" + actual);
+        }
+        passed++;
+    }
+
+    private static void ok(String name, boolean cond) {
+        if (!cond) throw new AssertionError(name + " FAILED");
+        passed++;
+    }
+
+    public static void main(String[] args) throws Exception {
+        // 1. /auth/methods
+        Models.AuthStatus auth = Models.parseAuthMethods("{\"password\":true,\"passkey\":true}");
+        ok("auth.password", auth.passwordEnabled);
+        ok("auth.passkey", auth.passkeyEnabled);
+
+        // 2. /api/lanes (with extra app + unread counts)
+        String lanesJson = "{\"today\":\"2026-12-22\",\"lanes\":[\"stock\",\"returns\",\"cards\",\"health\",\"united\",\"claims\",\"privacy\",\"usage\"],"
+                + "\"apps\":[{\"label\":\"Custom App\",\"url\":\"https://custom.appplayground.space\"}],"
+                + "\"unread\":{\"stock\":1,\"returns\":2,\"health\":0},\"unread_total\":3}";
+        Models.LanesState ls = Models.parseLanes(lanesJson);
+        eq("lanes.today", "2026-12-22", ls.today);
+        eq("lanes.count", 8, ls.lanes.size());
+        eq("lanes.unreadTotal", 3, ls.unreadTotal);
+        eq("lanes.unread.stock", 1, ls.unreadOf("stock"));
+        eq("lanes.unread.returns", 2, ls.unreadOf("returns"));
+        eq("lanes.apps.size", 4, ls.apps.size());
+        eq("lanes.apps[0].ssoSlug", "rcalc", ls.apps.get(0).ssoSlug);
+        eq("lanes.apps[1].ssoSlug", "options", ls.apps.get(1).ssoSlug);
+        eq("lanes.apps[2].ssoSlug", null, ls.apps.get(2).ssoSlug);
+        eq("badge(0)", "", Models.badgeText(0));
+        eq("badge(1)", "new", Models.badgeText(1));
+        eq("badge(4)", "4", Models.badgeText(4));
+        eq("badge(150)", "99+", Models.badgeText(150));
+
+        // 3. Cookie extraction & SSO 302 Location extraction
+        String ck = Models.extractCookieValue(
+                Arrays.asList("__Host-apg=abc123XYZ; Path=/; HttpOnly; Secure; SameSite=Strict"),
+                Models.COOKIE_NAME);
+        eq("cookie.extract", "abc123XYZ", ck);
+        ok("cookie.cleared", Models.isCookieCleared(
+                Collections.singletonList("__Host-apg=; Path=/; Max-Age=0"), Models.COOKIE_NAME));
+        eq("sso.valid", "https://rcalc.appplayground.space/sso/body.sig",
+                Models.extractSsoLocation("https://rcalc.appplayground.space/sso/body.sig"));
+        eq("sso.invalid.http", null,
+                Models.extractSsoLocation("http://rcalc.appplayground.space/sso/body.sig"));
+        eq("sso.invalid.nopath", null,
+                Models.extractSsoLocation("https://rcalc.appplayground.space/login"));
+
+        // 4. StockBot expanded packet + chart extraction
+        String stockJson = "{\"today\":\"2026-12-22\",\"reports\":[{\"key\":\"day/2026-12-21/stock_daily_afternoon\",\"date\":\"2026-12-21\","
+                + "\"report_type\":\"stock_daily_afternoon\",\"revision\":2,\"updated_at\":\"2026-12-21T22:00:00Z\",\"unread\":true,"
+                + "\"data\":{\"header\":{\"run\":\"afternoon\",\"timestamp\":\"2026-12-21T16:00:00-06:00\"},"
+                + "\"total\":180615.85,\"daily_change\":-412.5,"
+                + "\"accounts\":{\"individual\":120000,\"roth\":40615.85,\"rollover\":20000},"
+                + "\"summary\":\"Holding steady\",\"holdings\":[{\"stock\":\"SPY\",\"account\":\"individual\",\"shares\":100,\"cost_basis\":690,\"price\":726.15}],"
+                + "\"concerns\":[{\"severity\":\"amber\",\"option\":\"SPY 712P\",\"expiry\":\"2026-12-24\",\"strike\":712,\"percent_from_strike\":1.94}],"
+                + "\"tips\":[\"Watch early close\"],"
+                + "\"portfolio_history_chart\":[{\"date\":\"2026-12-20\",\"value\":181028},{\"date\":\"2026-12-21\",\"value\":180615}]}}]}";
+        List<Models.ReportRow> stockRows = Models.parseLaneReports(stockJson);
+        eq("stock.rows", 1, stockRows.size());
+        ok("stock.unread", stockRows.get(0).unread);
+        ok("stock.isDaily", stockRows.get(0).isDaily());
+        ok("stock.isChartish", Models.isChartish("portfolio_history_chart", stockRows.get(0).data.get("portfolio_history_chart")));
+        Models.ChartModel sc = Models.parseChart("Portfolio history", stockRows.get(0).data.get("portfolio_history_chart"), "line");
+        ok("stock.chart.nonNull", sc != null);
+        eq("stock.chart.labels", 2, sc.labels.size());
+        eq("stock.chart.series", 1, sc.series.size());
+        eq("stock.chart.lastVal", 180615.0, sc.series.get(0).values.get(1));
+
+        // 5. Return Track status derivation
+        JSONObject r1 = new JSONObject("{\"id\":\"a1\",\"item\":\"Shoes\",\"amount\":89.99,\"requested\":\"2026-12-10\"}");
+        eq("ret.requested", "Requested", Models.returnStatus(r1));
+        r1.put("sent", "2026-12-12");
+        eq("ret.transit", "In transit", Models.returnStatus(r1));
+        r1.put("received", "2026-12-16");
+        eq("ret.awaiting", "Awaiting refund", Models.returnStatus(r1));
+        r1.put("hit_quicken", "2026-12-20");
+        eq("ret.refunded", "Refunded", Models.returnStatus(r1));
+
+        // 6. Health charts (labels+series format AND points format)
+        JSONObject stackChart = new JSONObject("{\"labels\":[\"2026-12-20\",\"2026-12-21\"],"
+                + "\"series\":[{\"name\":\"deep\",\"values\":[1.5,1.8]},{\"name\":\"rem\",\"values\":[1.2,1.6]}]}");
+        Models.ChartModel hc = Models.parseChart("Nightly sleep", stackChart, "stack");
+        ok("health.stack.nonNull", hc != null);
+        eq("health.stack.seriesCount", 2, hc.series.size());
+        eq("health.stack.rem1", 1.6, hc.series.get(1).values.get(1));
+
+        // 7. Credit Card Max: 2,800 offers parse & search speed check
+        JSONArray offers = new JSONArray();
+        for (int i = 0; i < 2800; i++) {
+            JSONObject o = new JSONObject();
+            o.put("card", i % 2 == 0 ? "Amex Platinum" : "Chase Sapphire");
+            o.put("merchant", i == 2554 ? "Nordstrom Special" : "Merchant " + i);
+            o.put("description", "Save $20 on $100");
+            o.put("status", i % 3 == 0 ? "Active" : "Available");
+            o.put("expiry", "2027-01-31");
+            o.put("amount", "$20");
+            o.put("category", "Retail");
+            offers.put(o);
+        }
+        String cardsJson = new JSONObject().put("today", "2026-12-22").put("reports",
+                new JSONArray().put(new JSONObject().put("key", "day/2026-12-22/offers")
+                        .put("date", "2026-12-22").put("report_type", "offers").put("revision", 1)
+                        .put("data", new JSONObject().put("offers", offers)))).toString();
+        long t0 = System.currentTimeMillis();
+        List<Models.ReportRow> cardRows = Models.parseLaneReports(cardsJson);
+        JSONArray parsedOffers = cardRows.get(0).data.getJSONArray("offers");
+        int hits = 0;
+        for (int i = 0; i < parsedOffers.length(); i++) {
+            if (Models.matchesSearch("nordstrom amex", parsedOffers.getJSONObject(i))) hits++;
+        }
+        long dt = System.currentTimeMillis() - t0;
+        eq("cards.count", 2800, parsedOffers.length());
+        eq("cards.searchHits", 1, hits);
+        ok("cards.fast(" + dt + "ms)", dt < 5000);
+
+        // 8. Date / stamp / settings formatting
+        eq("fmtDay", "Dec 22, 2026", Models.fmtDay("2026-12-22"));
+        eq("fmtShortDay", "12-22", Models.fmtShortDay("2026-12-22"));
+        ok("fmtStamp.CT", Models.fmtStamp("2026-12-21T22:00:00Z").endsWith("CT"));
+        Models.SettingsInfo si = Models.parseSettings("{\"password\":{\"enabled\":true,\"must_change\":false,\"min_length\":8},\"passkey\":{\"enrolled\":true,\"fingerprint\":\"abc123\"},\"session\":{\"method\":\"password\",\"restricted\":false}}");
+        ok("settings.pw", si.passwordEnabled && si.minLength == 8);
+        ok("settings.pk", si.passkeyEnrolled && "abc123".equals(si.passkeyFingerprint));
+
+        // 9. Pill tones & unread update
+        eq("pill.good", 1, Models.pillTone("Refunded"));
+        eq("pill.warn", 2, Models.pillTone("amber"));
+        eq("pill.bad", 3, Models.pillTone("Critical error"));
+        Models.UnreadUpdate uu = Models.parseUnread("{\"unread\":{\"stock\":0,\"returns\":1},\"unread_total\":1}");
+        eq("unreadUpdate.total", 1, uu.unreadTotal);
+
+        // 10. Regex escape sanity check for GenericRenderer/ReportRenderers/Models
+        ok("regex.isoDay", "2026-12-22".matches("^\\d{4}-\\d{2}-\\d{2}$"));
+
+        // 11. Health sources_checked objects -> clean, brace-free display (PB-266 Fix 1)
+        String srcJson = "{\"header\":{\"sources_checked\":["
+                + "{\"last_checked\":\"Dec 14, 2026\",\"notes\":\"Weekly weight averages Sep 26 through Dec 11\",\"source\":\"Google Health weekly email\",\"status\":\"Available\"},"
+                + "{\"last_checked\":\"Dec 14, 2026\",\"notes\":\"Daily steps and HR\",\"source\":\"Health Connect\",\"status\":\"Stale\"},"
+                + "{\"last_checked\":\"2026-12-14\",\"notes\":\"Full export requested\",\"source\":\"Oura\",\"status\":\"Export pending\"},"
+                + "{\"last_checked\":\"2026-12-21T14:05:00Z\",\"notes\":\"Pro subscription required\",\"source\":\"Memory.fit\",\"status\":\"Inactive\"},"
+                + "{\"last_checked\":\"Dec 14, 2026\",\"notes\":\"Needs Google sign-in confirmation\",\"source\":\"VeSync \\/ Dexnor scale\",\"status\":\"Not connected\"},"
+                + "{\"source\":\"Labs\",\"status\":\"Empty\",\"notes\":{\"pending\":[\"A1C\",\"Lipids\"]}},"
+                + "{\"source\":\"Prescriptions\"},"
+                + "{\"notes\":\"orphan\"}"
+                + "]}}";
+        JSONObject hx = new JSONObject(srcJson);
+        List<HealthSources.Source> srcs = HealthSources.parse(hx.getJSONObject("header").opt("sources_checked"));
+        eq("health.sources.count", 8, srcs.size());
+        ok("health.sources.notPlain", !HealthSources.allPlain(srcs));
+        for (HealthSources.Source hs : srcs) {
+            String line = hs.summary();
+            ok("health.sources.braceFree[" + hs.name + "]", DisplayText.isBraceFree(line)
+                    && DisplayText.isBraceFree(hs.name)
+                    && (hs.notes == null || DisplayText.isBraceFree(hs.notes))
+                    && (hs.status == null || DisplayText.isBraceFree(hs.status)));
+        }
+        eq("health.sources[0].name", "Google Health weekly email", srcs.get(0).name);
+        eq("health.sources[0].status", "Available", srcs.get(0).status);
+        ok("health.sources[0].summary.hasName+Status", srcs.get(0).summary().contains("Google Health weekly email")
+                && srcs.get(0).summary().contains("Available"));
+        eq("health.sources[4].name.unescaped", "VeSync / Dexnor scale", srcs.get(4).name);
+        eq("health.sources[2].checked.iso", "Dec 14, 2026", srcs.get(2).lastChecked);
+        ok("health.sources[3].checked.stamp", srcs.get(3).lastChecked != null && srcs.get(3).lastChecked.endsWith("CT"));
+        ok("health.sources[5].nestedNotes", srcs.get(5).notes.contains("A1C") && srcs.get(5).notes.contains("Lipids"));
+        eq("health.sources[6].noStatus", null, srcs.get(6).status);
+        eq("health.sources[7].unnamed", "Unnamed source", srcs.get(7).name);
+        eq("health.tone.available", HealthSources.TONE_OK, HealthSources.statusTone("Available"));
+        eq("health.tone.checked", HealthSources.TONE_OK, HealthSources.statusTone("checked"));
+        eq("health.tone.stale", HealthSources.TONE_WARN, HealthSources.statusTone("Stale"));
+        eq("health.tone.partial", HealthSources.TONE_WARN, HealthSources.statusTone("Partial"));
+        eq("health.tone.unverified", HealthSources.TONE_WARN, HealthSources.statusTone("Unverified"));
+        eq("health.tone.inactive", HealthSources.TONE_WARN, HealthSources.statusTone("Inactive"));
+        eq("health.tone.notConnected", HealthSources.TONE_BAD, HealthSources.statusTone("Not connected"));
+        eq("health.tone.failed", HealthSources.TONE_BAD, HealthSources.statusTone("failed"));
+        eq("health.tone.missing", HealthSources.TONE_BAD, HealthSources.statusTone("Missing"));
+        eq("health.tone.unknown", HealthSources.TONE_UNKNOWN, HealthSources.statusTone("Something odd"));
+        eq("health.tone.null", HealthSources.TONE_UNKNOWN, HealthSources.statusTone(null));
+        // plain strings still render as chips
+        List<HealthSources.Source> plain = HealthSources.parse(new JSONArray("[\"Oura\",\"Health Connect\"]"));
+        ok("health.sources.plain", HealthSources.allPlain(plain) && plain.size() == 2 && "Oura".equals(plain.get(0).name));
+        // map form + serialized-JSON string form
+        List<HealthSources.Source> mapForm = HealthSources.parse(new JSONObject("{\"Oura\":\"Stale\",\"Labs\":{\"status\":\"Empty\"}}"));
+        ok("health.sources.mapForm", mapForm.size() == 2 && "Stale".equals(mapForm.get(0).status) && "Empty".equals(mapForm.get(1).status));
+        List<HealthSources.Source> strForm = HealthSources.parse("[{\"source\":\"Oura\",\"status\":\"ok\"}]");
+        ok("health.sources.stringJson", strForm.size() == 1 && "Oura".equals(strForm.get(0).name));
+
+        // 12. Generic renderer / shared helper: nested objects & arrays never produce braces/brackets
+        JSONObject nested = new JSONObject("{\"a\":{\"b\":{\"c\":[1,2,{\"d\":\"x\",\"e\":[\"y\",\"z\"]}]}},"
+                + "\"list\":[[\"p\",\"q\"],{\"r\":true}],\"raw\":\"{\\\"k\\\":\\\"v\\\"}\",\"amount\":1234.5,\"when\":\"2026-12-22\"}");
+        String flat = DisplayText.of(nested);
+        ok("generic.nested.braceFree(" + flat + ")", DisplayText.isBraceFree(flat));
+        ok("generic.nested.hasValues", flat.contains("x") && flat.contains("y") && flat.contains("z") && flat.contains("Yes"));
+        ok("generic.nested.labels", flat.contains("A:") && flat.contains("D: x"));
+        ok("generic.money", flat.contains("$1,235") || flat.contains("$1,234"));
+        ok("generic.date", flat.contains("Dec 22, 2026"));
+        eq("generic.formatScalar.obj", "Source: Oura; Status: ok", DisplayText.formatScalar("x", new JSONObject("{\"source\":\"Oura\",\"status\":\"ok\"}")));
+        ok("generic.formatScalar.arr", DisplayText.isBraceFree(DisplayText.formatScalar("x", new JSONArray("[[1,2],[3,{\"a\":[4]}]]"))));
+        eq("generic.cleanString.json", "K: v", DisplayText.cleanString("{\"k\":\"v\"}"));
+        eq("generic.cleanString.plain", "Hello world", DisplayText.cleanString("  Hello world "));
+        ok("generic.cleanString.bogus", DisplayText.isBraceFree(DisplayText.cleanString("[not json")));
+        eq("generic.emptyObj", "", DisplayText.of(new JSONObject()));
+        eq("generic.null", "—", DisplayText.formatScalar("x", JSONObject.NULL));
+        JSONObject deep = new JSONObject();
+        JSONObject cur = deep;
+        for (int i = 0; i < 12; i++) { JSONObject n = new JSONObject(); cur.put("lvl" + i, n); cur = n; }
+        cur.put("leaf", "bottom");
+        ok("generic.deep.braceFree", DisplayText.isBraceFree(DisplayText.of(deep)));
+        JSONObject wrapper = new JSONObject().put("child", new JSONObject().put("k", "v"));
+        eq("models.optStringOrNull.obj", "K: v", Models.optStringOrNull(wrapper, "child"));
+        eq("models.parseError.obj", "Code: 42; Detail: bad", Models.parseErrorMessage("{\"error\":{\"code\":42,\"detail\":\"bad\"}}", "fb"));
+        Models.ChartModel objLabels = Models.parseChart("t", new JSONArray("[{\"date\":{\"d\":\"x\"},\"value\":1},{\"date\":\"2026-12-21\",\"value\":2}]"), "line");
+        ok("chart.labels.braceFree", objLabels != null && DisplayText.isBraceFree(objLabels.labels.get(0)));
+
+        // 13. Update checker: semantic version compare
+        ok("ver.newer", UpdateChecker.compareVersions("v2.1.0", "2.0.0") > 0);
+        ok("ver.equal", UpdateChecker.compareVersions("v2.1.0", "2.1.0") == 0);
+        ok("ver.equalShort", UpdateChecker.compareVersions("2.1", "2.1.0") == 0);
+        ok("ver.older", UpdateChecker.compareVersions("2.0.9", "2.1.0") < 0);
+        ok("ver.numericNotLexical", UpdateChecker.compareVersions("2.10.0", "2.9.9") > 0);
+        ok("ver.preRelease", UpdateChecker.compareVersions("2.2.0-beta.1", "2.2.0") < 0);
+        ok("ver.preOrder", UpdateChecker.compareVersions("2.2.0-beta.2", "2.2.0-beta.10") < 0);
+        ok("ver.build", UpdateChecker.compareVersions("2.1.0+7", "2.1.0") == 0);
+        ok("ver.upperV", UpdateChecker.compareVersions("V3.0.0", "2.99.99") > 0);
+        eq("ver.normalize", "2.1.0", UpdateChecker.normalizeVersion(" v2.1.0 "));
+
+        // 14. Update checker: release JSON parsing + response classification
+        String relJson = "{\"tag_name\":\"v2.2.0\",\"name\":\"App Playground 2.2.0\",\"body\":\"- Faster charts\\n- Fixes\","
+                + "\"html_url\":\"https://github.com/" + UpdateChecker.RELEASES_REPO + "/releases/tag/v2.2.0\","
+                + "\"assets\":[{\"name\":\"notes.txt\",\"content_type\":\"text/plain\",\"browser_download_url\":\"https://github.com/x/notes.txt\"},"
+                + "{\"name\":\"AppPlayground-v2.2.0.apk\",\"size\":3145728,\"content_type\":\"application/vnd.android.package-archive\","
+                + "\"browser_download_url\":\"https://github.com/" + UpdateChecker.RELEASES_REPO + "/releases/download/v2.2.0/AppPlayground-v2.2.0.apk\"}]}";
+        UpdateChecker.Release rel = UpdateChecker.parseRelease(relJson);
+        eq("rel.tag", "v2.2.0", rel.tag);
+        eq("rel.version", "2.2.0", rel.version);
+        eq("rel.notes", "- Faster charts\n- Fixes", rel.notes);
+        eq("rel.apkName", "AppPlayground-v2.2.0.apk", rel.apkName);
+        ok("rel.apkUrl", rel.apkUrl.endsWith("/releases/download/v2.2.0/AppPlayground-v2.2.0.apk"));
+        eq("rel.apkSize", 3145728L, rel.apkSize);
+        UpdateChecker.Release noApk = UpdateChecker.parseRelease("{\"tag_name\":\"v9.0.0\",\"body\":null,\"assets\":[]}");
+        ok("rel.noApk", noApk.apkUrl == null && "".equals(noApk.notes));
+        eq("rel.noTag", null, UpdateChecker.parseRelease("{\"name\":\"x\"}"));
+        eq("eval.update", UpdateChecker.Status.UPDATE_AVAILABLE, UpdateChecker.evaluate(200, relJson, "59", "2.1.0").status);
+        eq("eval.upToDate", UpdateChecker.Status.UP_TO_DATE, UpdateChecker.evaluate(200, relJson, "59", "2.2.0").status);
+        eq("eval.newerInstalled", UpdateChecker.Status.UP_TO_DATE, UpdateChecker.evaluate(200, relJson, "59", "2.3.0").status);
+        UpdateChecker.Result nf = UpdateChecker.evaluate(404, "{\"message\":\"Not Found\"}", "59", "2.1.0");
+        eq("eval.404", UpdateChecker.Status.NO_RELEASES, nf.status);
+        ok("eval.404.friendly", nf.message.startsWith("No releases published yet"));
+        eq("eval.rate403", UpdateChecker.Status.RATE_LIMITED, UpdateChecker.evaluate(403, "{\"message\":\"API rate limit exceeded\"}", "0", "2.1.0").status);
+        eq("eval.rate429", UpdateChecker.Status.RATE_LIMITED, UpdateChecker.evaluate(429, "", null, "2.1.0").status);
+        eq("eval.500", UpdateChecker.Status.ERROR, UpdateChecker.evaluate(500, "", null, "2.1.0").status);
+        eq("eval.badJson", UpdateChecker.Status.ERROR, UpdateChecker.evaluate(200, "<html>", null, "2.1.0").status);
+        eq("repo.const", "val9146/appplayground-android-releases", UpdateChecker.RELEASES_REPO);
+
+        System.out.println("ALL_TESTS_PASSED count=" + passed + " cards_2800_parse_and_filter_ms=" + dt);
+    }
+}

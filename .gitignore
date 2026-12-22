@@ -1,0 +1,36 @@
+# Signing material — never commit
+keystore/
+*.jks
+*.keystore
+*.pass
+*.p12
+*.pem
+*.key
+
+# Local machine config
+local.properties
+.env
+.env.*
+
+# Build outputs
+obj/
+build/
+test/out/
+*.apk
+*.idsig
+*.aab
+*.dex
+*.class
+
+# Archives / logs
+*.tgz
+*.tar.gz
+*.zip
+*.log
+
+# Editor / OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db

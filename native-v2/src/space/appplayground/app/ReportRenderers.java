@@ -1,0 +1,1203 @@
+package space.appplayground.app;
+
+import android.app.DatePickerDialog;
+import android.app.Dialog;
+import android.content.Context;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.widget.BaseAdapter;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Calendar;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+/**
+ * Native report renderers for all 8 App Playground lanes. Zero WebView.
+ */
+public final class ReportRenderers {
+    public interface ReturnActions {
+        void onDownloadFridayPdf();
+        void onSaveReturn(String date, int revision, String id,
+                          String requested, String sent, String received,
+                          String hitQuicken, String notes, Dialog dialog, Button saveBtn);
+    }
+
+    private static final Set<String> STOCK_BASE = new HashSet<>(Arrays.asList(
+            "header", "total", "daily_change", "accounts", "summary", "holdings", "concerns", "tips"));
+
+    private static final String[][] HEALTH_CHARTS = {
+            {"weight_trend", "Weight trend", "line"},
+            {"daily_steps", "Daily steps", "bar"},
+            {"nightly_sleep", "Nightly sleep", "stack"},
+            {"heart_rate_trend", "Heart rate trend", "multi"},
+            {"readiness_trend", "Readiness trend", "line"}
+    };
+    private static final String[][] HEALTH_TABLES = {
+            {"habits_vs_targets", "Habits vs targets"},
+            {"labs", "Labs"},
+            {"prescriptions", "Prescriptions"},
+            {"appointments", "Appointments"},
+            {"open_items", "Open items"},
+            {"food_log", "Food log"}
+    };
+    private static final Set<String> HEALTH_KNOWN = buildHealthKnown();
+
+    private static Set<String> buildHealthKnown() {
+        Set<String> s = new HashSet<>(Arrays.asList(
+                "header", "last_updated", "sources_checked", "weight", "weight_unit",
+                "weight_change", "weight_delta", "weight_change_7d", "weight_change_30d",
+                "weight_delta_7d", "weight_delta_30d", "bmi", "sleep", "readiness", "steps",
+                "resting_hr", "resting_heart_rate", "food_yesterday", "yesterday_food",
+                "food_estimate", "life_expectancy", "charts"));
+        for (String[] c : HEALTH_CHARTS) s.add(c[0]);
+        for (String[] t : HEALTH_TABLES) s.add(t[0]);
+        return s;
+    }
+
+    private ReportRenderers() {}
+
+    // ---- 1. STOCKBOT --------------------------------------------------------
+
+    public static void renderStock(Context ctx, LinearLayout root, Models.ReportRow row, boolean wide) {
+        JSONObject x = row.data != null ? row.data : new JSONObject();
+        JSONObject h = x.optJSONObject("header");
+        String run = h != null ? Models.optStringOrNull(h, "run") : null;
+        String stamp = h != null ? Models.fmtStamp(Models.optStringOrNull(h, "timestamp")) : Models.updatedLabel(row);
+
+        // Dark hero KPI card
+        LinearLayout hero = UiKit.darkHeroCard(ctx, 18);
+        hero.addView(UiKit.eyebrow(ctx,
+                (run == null ? "PORTFOLIO" : run.toUpperCase(Locale.US)) + (stamp.isEmpty() ? "" : " · " + stamp),
+                UiKit.LIME));
+
+        if (Models.isFiniteDouble(x.opt("total"))) {
+            TextView total = new TextView(ctx);
+            total.setText(Models.fmtMoney(x.optDouble("total")));
+            total.setTextColor(Color.WHITE);
+            total.setTextSize(TypedValue.COMPLEX_UNIT_SP, wide ? 38 : 32);
+            total.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            total.setPadding(0, UiKit.dp(ctx, 4), 0, 0);
+            hero.addView(total);
+        }
+
+        if (Models.isFiniteDouble(x.opt("daily_change"))) {
+            double chg = x.optDouble("daily_change");
+            TextView chgTv = new TextView(ctx);
+            chgTv.setText("Daily change " + (chg > 0 ? "+" : "") + Models.fmtMoney(chg));
+            chgTv.setTextColor(chg < 0 ? 0xFFFCA5A5 : UiKit.LIME);
+            chgTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            chgTv.setTypeface(Typeface.DEFAULT_BOLD);
+            chgTv.setPadding(0, UiKit.dp(ctx, 4), 0, 0);
+            hero.addView(chgTv);
+        }
+
+        String summary = Models.optStringOrNull(x, "summary");
+        if (summary != null) {
+            TextView st = new TextView(ctx);
+            st.setText(summary);
+            st.setTextColor(0xFFDCE7EA);
+            st.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            st.setLineSpacing(UiKit.dp(ctx, 2), 1f);
+            st.setPadding(0, UiKit.dp(ctx, 8), 0, 0);
+            hero.addView(st);
+        }
+
+        // Extra flat header fields as chips
+        JSONObject hdrDeep = new JSONObject();
+        if (h != null) {
+            ViewGroup chips = UiKit.flowRow(ctx, 6, 6);
+            boolean anyChip = false;
+            Iterator<String> it = h.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                if ("run".equals(k) || "timestamp".equals(k)) continue;
+                Object v = h.opt(k);
+                if (v == null || v == JSONObject.NULL) continue;
+                if (v instanceof JSONObject || v instanceof JSONArray) {
+                    try { hdrDeep.put(k, v); } catch (Exception ignored) {}
+                } else {
+                    TextView ch = new TextView(ctx);
+                    ch.setText(Models.humanLabel(k) + ": " + GenericRenderer.formatScalar(k, v));
+                    ch.setTextColor(Color.WHITE);
+                    ch.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                    ch.setBackground(UiKit.roundRect(UiKit.NAVY_CARD, UiKit.NAVY_STROKE, UiKit.dp(ctx, 1), UiKit.dp(ctx, 10)));
+                    ch.setPadding(UiKit.dp(ctx, 8), UiKit.dp(ctx, 3), UiKit.dp(ctx, 8), UiKit.dp(ctx, 3));
+                    chips.addView(ch);
+                    anyChip = true;
+                }
+            }
+            if (anyChip) {
+                LinearLayout.LayoutParams clp = UiKit.matchWrap(UiKit.dp(ctx, 10));
+                hero.addView(chips, clp);
+            }
+        }
+        root.addView(hero, UiKit.matchWrap(0));
+
+        // Accounts KPI row
+        JSONObject accounts = x.optJSONObject("accounts");
+        if (accounts != null && accounts.length() > 0) {
+            List<View> accViews = new ArrayList<>();
+            Iterator<String> it = accounts.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                Object v = accounts.opt(k);
+                String vs = Models.isFiniteDouble(v) ? Models.fmtMoney(((Number) v).doubleValue()) : GenericRenderer.formatScalar(k, v);
+                accViews.add(UiKit.kpiCard(ctx, Models.humanLabel(k), vs, null, 0));
+            }
+            addKpiGrid(ctx, root, accViews, wide ? 3 : 2, 8);
+        }
+
+        // Holdings
+        LinearLayout holdCard = UiKit.card(ctx, 14);
+        JSONArray holdings = x.optJSONArray("holdings");
+        holdCard.addView(UiKit.h2(ctx, "Holdings" + (holdings != null ? " (" + holdings.length() + ")" : "")));
+        UiKit.addGap(ctx, holdCard, 8);
+        if (holdings == null || holdings.length() == 0) {
+            holdCard.addView(UiKit.muted(ctx, "No holdings in this packet."));
+        } else {
+            for (int i = 0; i < holdings.length(); i++) {
+                JSONObject item = holdings.optJSONObject(i);
+                if (item == null) continue;
+                holdCard.addView(stockHoldingCard(ctx, item), UiKit.matchWrap(i == 0 ? 0 : UiKit.dp(ctx, 8)));
+            }
+        }
+        root.addView(holdCard, UiKit.matchWrap(UiKit.dp(ctx, 12)));
+
+        // Option concerns + Tips
+        LinearLayout cCard = UiKit.card(ctx, 14);
+        JSONArray concerns = x.optJSONArray("concerns");
+        cCard.addView(UiKit.h2(ctx, "Option concerns" + (concerns != null ? " (" + concerns.length() + ")" : "")));
+        UiKit.addGap(ctx, cCard, 8);
+        if (concerns == null || concerns.length() == 0) {
+            cCard.addView(UiKit.muted(ctx, "No option concerns."));
+        } else {
+            for (int i = 0; i < concerns.length(); i++) {
+                JSONObject c = concerns.optJSONObject(i);
+                if (c == null) continue;
+                cCard.addView(GenericRenderer.stackedRecordCard(ctx, c, 1), UiKit.matchWrap(i == 0 ? 0 : UiKit.dp(ctx, 8)));
+            }
+        }
+        UiKit.addGap(ctx, cCard, 12);
+        cCard.addView(UiKit.h2(ctx, "Tips"));
+        UiKit.addGap(ctx, cCard, 6);
+        JSONArray tips = x.optJSONArray("tips");
+        if (tips == null || tips.length() == 0) {
+            cCard.addView(UiKit.muted(ctx, "No tips."));
+        } else {
+            GenericRenderer.renderInto(ctx, cCard, "tips", tips, 1);
+        }
+        root.addView(cCard, UiKit.matchWrap(UiKit.dp(ctx, 12)));
+
+        // Expanded packet sections (KPIs, options book, history charts, watchlists, etc.)
+        Iterator<String> it = x.keys();
+        while (it.hasNext()) {
+            String k = it.next();
+            if (STOCK_BASE.contains(k)) continue;
+            Object v = x.opt(k);
+            if (v == null || v == JSONObject.NULL) continue;
+            if (Models.isChartish(k, v)) {
+                Models.ChartModel cm = Models.parseChart(Models.humanLabel(k), v, "line");
+                if (cm != null) {
+                    root.addView(ChartView.buildCard(ctx, cm), UiKit.matchWrap(UiKit.dp(ctx, 12)));
+                    continue;
+                }
+            }
+            LinearLayout sec = UiKit.card(ctx, 14);
+            sec.addView(UiKit.h2(ctx, Models.humanLabel(k)));
+            UiKit.addGap(ctx, sec, 8);
+            GenericRenderer.renderInto(ctx, sec, k, v, 0);
+            root.addView(sec, UiKit.matchWrap(UiKit.dp(ctx, 12)));
+        }
+        if (hdrDeep.length() > 0) {
+            LinearLayout sec = UiKit.card(ctx, 14);
+            sec.addView(UiKit.h2(ctx, "Header details"));
+            UiKit.addGap(ctx, sec, 8);
+            GenericRenderer.renderInto(ctx, sec, "header_details", hdrDeep, 0);
+            root.addView(sec, UiKit.matchWrap(UiKit.dp(ctx, 12)));
+        }
+    }
+
+    private static LinearLayout stockHoldingCard(Context ctx, JSONObject item) {
+        LinearLayout c = new LinearLayout(ctx);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setBackground(UiKit.roundRect(0xFFF8FAFA, UiKit.BORDER, UiKit.dp(ctx, 1), UiKit.dp(ctx, 12)));
+        int p = UiKit.dp(ctx, 11);
+        c.setPadding(p, p, p, p);
+
+        LinearLayout top = new LinearLayout(ctx);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView sym = new TextView(ctx);
+        sym.setText(Models.optStringOrNull(item, "stock"));
+        sym.setTextColor(UiKit.TEXT);
+        sym.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+        sym.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        top.addView(sym, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        String acct = Models.optStringOrNull(item, "account");
+        if (acct != null) top.addView(UiKit.chip(ctx, Models.humanLabel(acct)));
+        c.addView(top);
+
+        Double shares = Models.optDoubleObj(item, "shares");
+        Double basis = Models.optDoubleObj(item, "cost_basis");
+        Double price = Models.optDoubleObj(item, "price");
+        if (shares != null && price != null) {
+            UiKit.addGap(ctx, c, 6);
+            LinearLayout metrics = UiKit.gridRow(ctx, 8);
+            String mkt = Models.fmtMoney(shares * price);
+            TextView mv = UiKit.bodyText(ctx, "Value: " + mkt);
+            mv.setTypeface(Typeface.DEFAULT_BOLD);
+            metrics.addView(mv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            if (basis != null && basis > 0) {
+                double pnl = (price - basis) * shares;
+                TextView pv = UiKit.bodyText(ctx, (pnl >= 0 ? "+" : "") + Models.fmtMoney(pnl));
+                pv.setTextColor(pnl >= 0 ? UiKit.GOOD_FG : UiKit.BAD_FG);
+                pv.setTypeface(Typeface.DEFAULT_BOLD);
+                pv.setGravity(Gravity.END);
+                metrics.addView(pv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            }
+            c.addView(metrics);
+        }
+
+        UiKit.addGap(ctx, c, 5);
+        Iterator<String> it = item.keys();
+        while (it.hasNext()) {
+            String k = it.next();
+            if ("stock".equals(k) || "account".equals(k)) continue;
+            Object v = item.opt(k);
+            if (v == null || v == JSONObject.NULL) continue;
+            c.addView(GenericRenderer.kvRow(ctx, Models.humanLabel(k), k, v), UiKit.matchWrap(UiKit.dp(ctx, 3)));
+        }
+        return c;
+    }
+
+    // ---- 2. RETURN TRACK ----------------------------------------------------
+
+    public static void renderReturns(Context ctx, LinearLayout root, Models.ReportRow row,
+                                     boolean isLatest, String today, boolean wide,
+                                     String activeFilter, ReturnActions actions) {
+        JSONObject x = row.data != null ? row.data : new JSONObject();
+        JSONObject owner = row.owner != null ? row.owner : new JSONObject();
+        JSONArray items = x.optJSONArray("items");
+        List<JSONObject> all = new ArrayList<>();
+        double totalAmt = 0, outstanding = 0;
+        int openCnt = 0, transitCnt = 0, awaitingCnt = 0, doneCnt = 0;
+        if (items != null) {
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject it = items.optJSONObject(i);
+                if (it == null) continue;
+                all.add(it);
+                double amt = Models.isFiniteDouble(it.opt("amount")) ? it.optDouble("amount") : 0;
+                totalAmt += amt;
+                boolean hitQ = Models.isNonEmpty(Models.optStringOrNull(it, "hit_quicken"));
+                boolean recv = Models.isNonEmpty(Models.optStringOrNull(it, "received"));
+                boolean sent = Models.isNonEmpty(Models.optStringOrNull(it, "sent_out"))
+                        || Models.isNonEmpty(Models.optStringOrNull(it, "sent"));
+                if (hitQ) doneCnt++;
+                else {
+                    openCnt++;
+                    outstanding += amt;
+                    if (recv) awaitingCnt++;
+                    else if (sent) transitCnt++;
+                }
+            }
+        }
+
+        // 5-KPI summary strip
+        List<View> kpis = Arrays.<View>asList(
+                UiKit.kpiCard(ctx, "Open returns", String.valueOf(openCnt), Models.fmtUsd(outstanding) + " outstanding", UiKit.WARN_FG),
+                UiKit.kpiCard(ctx, "In transit", String.valueOf(transitCnt), null, 0),
+                UiKit.kpiCard(ctx, "Awaiting refund", String.valueOf(awaitingCnt), null, 0),
+                UiKit.kpiCard(ctx, "Hit Quicken", String.valueOf(doneCnt), "Refunded", UiKit.GOOD_FG),
+                UiKit.kpiCard(ctx, "Total amount", Models.fmtUsd(totalAmt), all.size() + " item" + (all.size() == 1 ? "" : "s"), 0)
+        );
+        addKpiGrid(ctx, root, kpis, wide ? 5 : 2, 8);
+
+        // PDF button bar
+        LinearLayout topBar = UiKit.card(ctx, 12);
+        LinearLayout barRow = new LinearLayout(ctx);
+        barRow.setOrientation(LinearLayout.HORIZONTAL);
+        barRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView hint = UiKit.muted(ctx, isLatest
+                ? "Tap any return to update stage dates or owner notes."
+                : "Viewing archive snapshot (read-only).");
+        barRow.addView(hint, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button pdfBtn = UiKit.outlineButton(ctx, "Friday PDF");
+        pdfBtn.setOnClickListener(v -> actions.onDownloadFridayPdf());
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.leftMargin = UiKit.dp(ctx, 8);
+        barRow.addView(pdfBtn, blp);
+        topBar.addView(barRow);
+        root.addView(topBar, UiKit.matchWrap(UiKit.dp(ctx, 10)));
+
+        // Return cards (filtered)
+        LinearLayout listWrap = new LinearLayout(ctx);
+        listWrap.setOrientation(LinearLayout.VERTICAL);
+        String f = activeFilter == null ? "All" : activeFilter;
+        int shown = 0;
+        for (JSONObject item : all) {
+            String st = Models.returnStatus(item);
+            if (!"All".equals(f)) {
+                if ("Open".equals(f) && Models.isNonEmpty(Models.optStringOrNull(item, "hit_quicken"))) continue;
+                if (!"Open".equals(f) && !st.equalsIgnoreCase(f)) continue;
+            }
+            JSONObject ownObj = owner.optJSONObject(item.optString("id", ""));
+            LinearLayout card = buildReturnCard(ctx, item, ownObj, st);
+            card.setOnClickListener(v -> showReturnEditDialog(ctx, row, item, ownObj, isLatest, today, actions));
+            listWrap.addView(card, UiKit.matchWrap(shown == 0 ? 0 : UiKit.dp(ctx, 10)));
+            shown++;
+        }
+        if (shown == 0) {
+            LinearLayout empty = UiKit.card(ctx, 18);
+            empty.addView(UiKit.muted(ctx, "No returns match this filter."));
+            listWrap.addView(empty);
+        }
+        root.addView(listWrap, UiKit.matchWrap(UiKit.dp(ctx, 10)));
+    }
+
+    private static LinearLayout buildReturnCard(Context ctx, JSONObject item, JSONObject ownObj, String status) {
+        LinearLayout c = new LinearLayout(ctx);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setBackground(UiKit.rippleCard(ctx, UiKit.CARD, UiKit.BORDER, 14));
+        int p = UiKit.dp(ctx, 14);
+        c.setPadding(p, p, p, p);
+
+        LinearLayout top = new LinearLayout(ctx);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.TOP);
+
+        LinearLayout left = new LinearLayout(ctx);
+        left.setOrientation(LinearLayout.VERTICAL);
+        String vendor = Models.optStringOrNull(item, "vendor");
+        if (vendor != null) {
+            left.addView(UiKit.eyebrow(ctx, vendor, UiKit.GREEN));
+        }
+        String prod = Models.optStringOrNull(item, "product");
+        if (prod == null) prod = Models.optStringOrNull(item, "item");
+        TextView prodTv = UiKit.h2(ctx, prod == null ? "Return item" : prod);
+        prodTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+        left.addView(prodTv);
+        top.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        LinearLayout right = new LinearLayout(ctx);
+        right.setOrientation(LinearLayout.VERTICAL);
+        right.setGravity(Gravity.END);
+        double amt = Models.isFiniteDouble(item.opt("amount")) ? item.optDouble("amount") : 0;
+        TextView amtTv = new TextView(ctx);
+        amtTv.setText(Models.fmtUsd(amt));
+        amtTv.setTextColor(UiKit.TEXT);
+        amtTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        amtTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        right.addView(amtTv);
+        TextView pill = UiKit.pill(ctx, status, Models.pillTone(status));
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        plp.topMargin = UiKit.dp(ctx, 4);
+        right.addView(pill, plp);
+        top.addView(right);
+        c.addView(top);
+
+        UiKit.addGap(ctx, c, 8);
+        String dStr = Models.optStringOrNull(item, "date");
+        if (dStr == null) dStr = Models.optStringOrNull(item, "requested");
+        String timeStr = Models.optStringOrNull(item, "time");
+        String when = (dStr != null ? Models.fmtDay(dStr) : "—") + (timeStr != null ? " · " + timeStr : "");
+        String sentOut = Models.optStringOrNull(item, "sent_out");
+        String sent = sentOut != null ? (sentOut.matches("^\\d{4}-\\d{2}-\\d{2}$") ? Models.fmtDay(sentOut) : sentOut)
+                : Models.fmtDay(Models.optStringOrNull(item, "sent"));
+        String recv = Models.fmtDay(Models.optStringOrNull(item, "received"));
+        String qk = Models.fmtDay(Models.optStringOrNull(item, "hit_quicken"));
+
+        LinearLayout r1 = UiKit.gridRow(ctx, 8);
+        r1.addView(miniMeta(ctx, "Date / Time", when), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        r1.addView(miniMeta(ctx, "Sent Out", sent.isEmpty() ? "—" : sent), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        c.addView(r1);
+        UiKit.addGap(ctx, c, 5);
+        LinearLayout r2 = UiKit.gridRow(ctx, 8);
+        r2.addView(miniMeta(ctx, "Received", recv.isEmpty() ? "—" : recv), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        r2.addView(miniMeta(ctx, "Hit Quicken", qk.isEmpty() ? "—" : qk), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        c.addView(r2);
+
+        String notes = Models.optStringOrNull(item, "notes");
+        String ownNotes = ownObj != null ? Models.optStringOrNull(ownObj, "notes") : null;
+        if (notes != null || ownNotes != null) {
+            UiKit.addGap(ctx, c, 8);
+            LinearLayout nBox = new LinearLayout(ctx);
+            nBox.setOrientation(LinearLayout.VERTICAL);
+            nBox.setBackground(UiKit.roundRect(0xFFF3F6F6, Color.TRANSPARENT, 0, UiKit.dp(ctx, 10)));
+            int np = UiKit.dp(ctx, 9);
+            nBox.setPadding(np, np, np, np);
+            if (notes != null) {
+                nBox.addView(UiKit.eyebrow(ctx, "Notes", UiKit.MUTED));
+                nBox.addView(UiKit.bodyText(ctx, notes));
+            }
+            if (ownNotes != null) {
+                if (notes != null) UiKit.addGap(ctx, nBox, 6);
+                nBox.addView(UiKit.eyebrow(ctx, "Owner notes", UiKit.GREEN));
+                nBox.addView(UiKit.bodyText(ctx, ownNotes));
+            }
+            c.addView(nBox);
+        }
+        return c;
+    }
+
+    private static LinearLayout miniMeta(Context ctx, String label, String value) {
+        LinearLayout ll = new LinearLayout(ctx);
+        ll.setOrientation(LinearLayout.VERTICAL);
+        TextView lb = UiKit.muted(ctx, label);
+        lb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        TextView vl = new TextView(ctx);
+        vl.setText(value);
+        vl.setTextColor(UiKit.TEXT);
+        vl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        vl.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        ll.addView(lb);
+        ll.addView(vl);
+        return ll;
+    }
+
+    private static void showReturnEditDialog(Context ctx, Models.ReportRow row, JSONObject item,
+                                             JSONObject ownObj, boolean editable, String today,
+                                             ReturnActions actions) {
+        Dialog dlg = new Dialog(ctx);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        ScrollView sv = new ScrollView(ctx);
+        LinearLayout box = UiKit.card(ctx, 18);
+        box.setBackground(UiKit.roundRect(UiKit.CARD, UiKit.BORDER, UiKit.dp(ctx, 1), UiKit.dp(ctx, 20)));
+
+        String prod = Models.optStringOrNull(item, "product");
+        if (prod == null) prod = Models.optStringOrNull(item, "item");
+        box.addView(UiKit.eyebrow(ctx, Models.optStringOrNull(item, "vendor") != null ? Models.optStringOrNull(item, "vendor") : "RETURN TIMELINE", UiKit.GREEN));
+        box.addView(UiKit.h2(ctx, prod == null ? "Return item" : prod));
+        double amt = Models.isFiniteDouble(item.opt("amount")) ? item.optDouble("amount") : 0;
+        box.addView(UiKit.muted(ctx, Models.fmtUsd(amt) + " · " + Models.returnStatus(item)
+                + " · Evidence: " + (Models.optStringOrNull(item, "evidence") != null ? Models.optStringOrNull(item, "evidence") : "Pending")));
+        UiKit.addGap(ctx, box, 12);
+
+        String[] keys = {"requested", "sent", "received", "hit_quicken"};
+        String[] labels = {"Requested", "Sent out", "Received", "Hit Quicken"};
+        final String[] vals = new String[4];
+        final CheckBox[] cbs = new CheckBox[4];
+        final Button[] dateBtns = new Button[4];
+
+        for (int i = 0; i < 4; i++) {
+            final int idx = i;
+            vals[i] = Models.optStringOrNull(item, keys[i]);
+            LinearLayout stage = new LinearLayout(ctx);
+            stage.setOrientation(LinearLayout.HORIZONTAL);
+            stage.setGravity(Gravity.CENTER_VERTICAL);
+            stage.setBackground(UiKit.roundRect(0xFFF8FAFA, UiKit.BORDER, UiKit.dp(ctx, 1), UiKit.dp(ctx, 10)));
+            stage.setPadding(UiKit.dp(ctx, 8), UiKit.dp(ctx, 6), UiKit.dp(ctx, 8), UiKit.dp(ctx, 6));
+
+            CheckBox cb = new CheckBox(ctx);
+            cb.setText(labels[i]);
+            cb.setTextColor(UiKit.TEXT);
+            cb.setChecked(vals[i] != null);
+            cb.setEnabled(editable);
+            cbs[i] = cb;
+            stage.addView(cb, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            Button db = UiKit.outlineButton(ctx, vals[i] != null ? Models.fmtDay(vals[i]) : "Set date");
+            db.setEnabled(editable);
+            dateBtns[i] = db;
+            stage.addView(db);
+
+            cb.setOnCheckedChangeListener((buttonView, checked) -> {
+                if (checked && vals[idx] == null) {
+                    vals[idx] = Models.isNonEmpty(today) ? today : isoToday();
+                    db.setText(Models.fmtDay(vals[idx]));
+                } else if (!checked) {
+                    vals[idx] = null;
+                    db.setText("Set date");
+                }
+            });
+            db.setOnClickListener(v -> {
+                Calendar cal = Calendar.getInstance();
+                if (vals[idx] != null && vals[idx].matches("^\\d{4}-\\d{2}-\\d{2}$")) {
+                    String[] p = vals[idx].split("-");
+                    cal.set(Integer.parseInt(p[0]), Integer.parseInt(p[1]) - 1, Integer.parseInt(p[2]));
+                }
+                new DatePickerDialog(ctx, (view, y, m, d) -> {
+                    vals[idx] = String.format(Locale.US, "%04d-%02d-%02d", y, m + 1, d);
+                    cb.setChecked(true);
+                    db.setText(Models.fmtDay(vals[idx]));
+                }, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH)).show();
+            });
+            box.addView(stage, UiKit.matchWrap(i == 0 ? 0 : UiKit.dp(ctx, 7)));
+        }
+
+        UiKit.addGap(ctx, box, 12);
+        box.addView(UiKit.eyebrow(ctx, "Owner notes", UiKit.MUTED));
+        EditText notesEt = UiKit.input(ctx, "Add notes (optional)");
+        notesEt.setSingleLine(false);
+        notesEt.setMinLines(3);
+        notesEt.setGravity(Gravity.TOP | Gravity.START);
+        notesEt.setEnabled(editable);
+        String existingNotes = ownObj != null ? Models.optStringOrNull(ownObj, "notes") : null;
+        if (existingNotes != null) notesEt.setText(existingNotes);
+        box.addView(notesEt, UiKit.matchWrap(UiKit.dp(ctx, 5)));
+
+        UiKit.addGap(ctx, box, 14);
+        LinearLayout btnRow = UiKit.gridRow(ctx, 8);
+        Button cancel = UiKit.outlineButton(ctx, editable ? "Cancel" : "Close");
+        cancel.setOnClickListener(v -> dlg.dismiss());
+        btnRow.addView(cancel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (editable) {
+            Button save = UiKit.primaryButton(ctx, "Save timeline");
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f);
+            slp.leftMargin = UiKit.dp(ctx, 8);
+            btnRow.addView(save, slp);
+            save.setOnClickListener(v -> actions.onSaveReturn(
+                    row.date, row.revision, item.optString("id", ""),
+                    vals[0], vals[1], vals[2], vals[3],
+                    notesEt.getText().toString(), dlg, save));
+        }
+        box.addView(btnRow);
+        sv.addView(box);
+        dlg.setContentView(sv);
+        Window w = dlg.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            w.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            int maxW = Math.min(ctx.getResources().getDisplayMetrics().widthPixels - UiKit.dp(ctx, 16), UiKit.dp(ctx, 640));
+            w.setLayout(maxW, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        dlg.show();
+    }
+
+    private static String isoToday() {
+        Calendar c = Calendar.getInstance();
+        return String.format(Locale.US, "%04d-%02d-%02d",
+                c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH));
+    }
+
+    // ---- 3. HEALTH SUMMARY --------------------------------------------------
+
+    public static void renderHealth(Context ctx, LinearLayout root, Models.ReportRow row, boolean wide) {
+        JSONObject x = row.data != null ? row.data : new JSONObject();
+        JSONObject h = x.optJSONObject("header");
+
+        // Compact summary header (sources moved to a collapsed drawer below the KPIs)
+        LinearLayout hdrCard = UiKit.card(ctx, 14);
+        hdrCard.addView(UiKit.eyebrow(ctx, "HEALTH SUMMARY", UiKit.GREEN));
+        hdrCard.addView(UiKit.h2(ctx, "Today at a glance"));
+        Object srcRaw = h != null && h.has("sources_checked") ? h.opt("sources_checked") : x.opt("sources_checked");
+        List<HealthSources.Source> sources = HealthSources.parse(srcRaw);
+        root.addView(hdrCard, UiKit.matchWrap(0));
+
+        // 7-KPI card grid
+        JSONObject w = objOrScalar(x.opt("weight"), "value");
+        String wUnit = pickStr(w.opt("unit"), x.opt("weight_unit"), "lb");
+        String wVal = fmtVal(pick(w.opt("value"), w.opt("latest"), w.opt("current")), wUnit, 1);
+        List<String> wSubParts = new ArrayList<>();
+        addDelta(wSubParts, "7d", pick(w.opt("change_7d"), w.opt("delta_7d"), x.opt("weight_change_7d"), x.opt("weight_delta_7d")), wUnit);
+        addDelta(wSubParts, "30d", pick(w.opt("change_30d"), w.opt("delta_30d"), x.opt("weight_change_30d"), x.opt("weight_delta_30d")), wUnit);
+        Object bmi = pick(w.opt("bmi"), x.opt("bmi"));
+        if (bmi != null) wSubParts.add("BMI " + fmtVal(bmi, "", 1));
+
+        JSONObject sl = objOrScalar(x.opt("sleep"), "hours");
+        Object slRaw = pick(sl.opt("hours"), sl.opt("value"), sl.opt("duration"));
+        String slVal = Models.isFiniteDouble(slRaw) ? fmtVal(slRaw, "h", 1) : fmtVal(slRaw, "", 1);
+        String slSub = joinNonEmpty(
+                sl.has("score") && !sl.isNull("score") ? "Score " + fmtVal(sl.opt("score"), "", 0) : null,
+                Models.optStringOrNull(sl, "note"));
+
+        JSONObject rd = objOrScalar(x.opt("readiness"), "score");
+        String rdVal = fmtVal(pick(rd.opt("score"), rd.opt("value")), "", 0);
+        String rdSub = Models.optStringOrNull(rd, "note");
+
+        JSONObject st = objOrScalar(x.opt("steps"), "latest");
+        String stVal = fmtVal(pick(st.opt("latest"), st.opt("value"), st.opt("yesterday"), st.opt("today")), "", 0);
+        Object st7 = pick(st.opt("avg_7d"), st.opt("average_7d"), st.opt("seven_day_avg"));
+        Object st30 = pick(st.opt("avg_30d"), st.opt("average_30d"), st.opt("thirty_day_avg"));
+        String stSub = "7d avg " + fmtVal(st7, "", 0) + " · 30d avg " + fmtVal(st30, "", 0);
+
+        Object hrRaw = x.has("resting_hr") ? x.opt("resting_hr") : x.opt("resting_heart_rate");
+        JSONObject hr = objOrScalar(hrRaw, "latest");
+        String hrVal = fmtVal(pick(hr.opt("latest"), hr.opt("value"), hr.opt("bpm")), "bpm", 0);
+        Object hr7 = pick(hr.opt("avg_7d"), hr.opt("average_7d"));
+        String hrSub = hr7 != null ? "7d avg " + fmtVal(hr7, "bpm", 0) : null;
+
+        Object fdRaw = pick(x.opt("food_yesterday"), x.opt("yesterday_food"), x.opt("food_estimate"));
+        JSONObject fd = fdRaw instanceof JSONObject ? (JSONObject) fdRaw
+                : (Models.isFiniteDouble(fdRaw) ? wrap("calories", fdRaw) : wrap("summary", fdRaw));
+        Object fdCal = pick(fd.opt("calories"), fd.opt("kcal"), fd.opt("estimate"));
+        String fdVal = fdCal != null ? fmtVal(fdCal, "kcal", 0) : fmtVal(pick(fd.opt("summary"), fd.opt("note")), "", 0);
+        List<String> macros = new ArrayList<>();
+        if (fd.has("protein_g") && !fd.isNull("protein_g")) macros.add("P " + fmtVal(fd.opt("protein_g"), "g", 0));
+        if (fd.has("carbs_g") && !fd.isNull("carbs_g")) macros.add("C " + fmtVal(fd.opt("carbs_g"), "g", 0));
+        if (fd.has("fat_g") && !fd.isNull("fat_g")) macros.add("F " + fmtVal(fd.opt("fat_g"), "g", 0));
+        String fdSub = joinNonEmpty(String.join(" · ", macros), fdCal != null ? Models.optStringOrNull(fd, "summary") : null);
+
+        Object leRaw = x.opt("life_expectancy");
+        JSONObject le = leRaw instanceof JSONObject ? (JSONObject) leRaw
+                : (Models.isFiniteDouble(leRaw) ? wrap("years", leRaw) : wrap("summary", leRaw));
+        Object leObj = pick(le.opt("years"), le.opt("value"), le.opt("estimate"), le.opt("summary"));
+        String leVal = Models.isFiniteDouble(leObj) ? fmtVal(leObj, "yrs", 0) : fmtVal(leObj, "", 0);
+        String leSub = joinNonEmpty(Models.optStringOrNull(le, "note"), "Rough estimate, not medical advice");
+
+        List<View> kpis = Arrays.<View>asList(
+                UiKit.kpiCard(ctx, "Weight", wVal, String.join(" · ", wSubParts), 0),
+                UiKit.kpiCard(ctx, "Sleep", slVal, slSub, 0),
+                UiKit.kpiCard(ctx, "Readiness", rdVal, rdSub, 0),
+                UiKit.kpiCard(ctx, "Steps", stVal, stSub, 0),
+                UiKit.kpiCard(ctx, "Resting HR", hrVal, hrSub, 0),
+                UiKit.kpiCard(ctx, "Yesterday's food", fdVal, fdSub, 0),
+                UiKit.kpiCard(ctx, "Life expectancy", leVal, leSub, 0)
+        );
+        addKpiGrid(ctx, root, kpis, wide ? 3 : 2, 8);
+
+        // Data Sources (N) — compact, collapsed-by-default drawer under the KPIs
+        if (!sources.isEmpty()) {
+            root.addView(buildSourcesDrawer(ctx, sources), UiKit.matchWrap(UiKit.dp(ctx, 10)));
+        }
+
+        // 5 Canvas charts
+        JSONObject ch = x.optJSONObject("charts");
+        List<View> chartCards = new ArrayList<>();
+        for (String[] def : HEALTH_CHARTS) {
+            Object src = ch != null && ch.has(def[0]) ? ch.opt(def[0]) : x.opt(def[0]);
+            Models.ChartModel cm = Models.parseChart(def[1], src, def[2]);
+            if (cm != null) {
+                chartCards.add(ChartView.buildCard(ctx, cm));
+            }
+        }
+        if (!chartCards.isEmpty()) {
+            addKpiGrid(ctx, root, chartCards, wide ? 2 : 1, 10);
+        }
+
+        // 6 Tables as stacked native cards
+        for (String[] tbl : HEALTH_TABLES) {
+            LinearLayout card = UiKit.card(ctx, 14);
+            card.addView(UiKit.h2(ctx, tbl[1]));
+            UiKit.addGap(ctx, card, 8);
+            Object tv = x.opt(tbl[0]);
+            if (tv == null || tv == JSONObject.NULL) {
+                card.addView(UiKit.muted(ctx, "Nothing to show yet."));
+            } else {
+                GenericRenderer.renderInto(ctx, card, tbl[0], tv, 0);
+            }
+            root.addView(card, UiKit.matchWrap(UiKit.dp(ctx, 10)));
+        }
+
+        // Any extra fields in "More"
+        JSONObject extra = new JSONObject();
+        Iterator<String> it = x.keys();
+        while (it.hasNext()) {
+            String k = it.next();
+            if (!HEALTH_KNOWN.contains(k) && !x.isNull(k)) {
+                try { extra.put(k, x.opt(k)); } catch (Exception ignored) {}
+            }
+        }
+        if (extra.length() > 0) {
+            LinearLayout more = UiKit.card(ctx, 14);
+            more.addView(UiKit.h2(ctx, "More"));
+            UiKit.addGap(ctx, more, 8);
+            GenericRenderer.renderInto(ctx, more, "more", extra, 0);
+            root.addView(more, UiKit.matchWrap(UiKit.dp(ctx, 10)));
+        }
+    }
+
+    /** Collapsible "Data Sources (N)" card. Collapsed by default so KPIs stay prominent. */
+    private static View buildSourcesDrawer(Context ctx, List<HealthSources.Source> sources) {
+        LinearLayout card = UiKit.card(ctx, 12);
+
+        // Header row (tap to toggle)
+        LinearLayout header = new LinearLayout(ctx);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setClickable(true);
+        header.setFocusable(true);
+        header.setMinimumHeight(UiKit.dp(ctx, 40));
+
+        TextView title = UiKit.h2(ctx, "Data Sources (" + sources.size() + ")");
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        header.addView(title);
+
+        // Compact status-dot summary while collapsed
+        LinearLayout dots = new LinearLayout(ctx);
+        dots.setOrientation(LinearLayout.HORIZONTAL);
+        dots.setGravity(Gravity.CENTER_VERTICAL);
+        dots.setPadding(UiKit.dp(ctx, 10), 0, 0, 0);
+        if (!HealthSources.allPlain(sources)) {
+            for (int i = 0; i < Math.min(sources.size(), 16); i++) {
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(UiKit.dp(ctx, 8), UiKit.dp(ctx, 8));
+                dlp.rightMargin = UiKit.dp(ctx, 4);
+                dots.addView(statusDot(ctx, sources.get(i).tone(), 8), dlp);
+            }
+        }
+        header.addView(dots, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final TextView chevron = new TextView(ctx);
+        chevron.setText("Show ▾");
+        chevron.setTextColor(UiKit.GREEN);
+        chevron.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        chevron.setTypeface(Typeface.DEFAULT_BOLD);
+        header.addView(chevron);
+        card.addView(header);
+
+        // Body (hidden until expanded)
+        final LinearLayout body = new LinearLayout(ctx);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setVisibility(View.GONE);
+        body.setPadding(0, UiKit.dp(ctx, 6), 0, 0);
+
+        if (HealthSources.allPlain(sources)) {
+            ViewGroup chips = UiKit.flowRow(ctx, 6, 5);
+            for (HealthSources.Source s : sources) chips.addView(UiKit.chip(ctx, s.name));
+            body.addView(chips);
+        } else {
+            for (int i = 0; i < sources.size(); i++) {
+                HealthSources.Source s = sources.get(i);
+                if (i > 0) {
+                    View div = new View(ctx);
+                    div.setBackgroundColor(UiKit.BORDER);
+                    LinearLayout.LayoutParams dv = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1);
+                    dv.topMargin = UiKit.dp(ctx, 7);
+                    dv.bottomMargin = UiKit.dp(ctx, 7);
+                    body.addView(div, dv);
+                }
+                body.addView(sourceRow(ctx, s));
+            }
+        }
+        card.addView(body);
+
+        final boolean[] open = {false};
+        header.setContentDescription("Data Sources, " + sources.size() + " items, collapsed");
+        header.setOnClickListener(v -> {
+            open[0] = !open[0];
+            body.setVisibility(open[0] ? View.VISIBLE : View.GONE);
+            chevron.setText(open[0] ? "Hide ▴" : "Show ▾");
+            header.setContentDescription("Data Sources, " + sources.size() + " items, " + (open[0] ? "expanded" : "collapsed"));
+        });
+        return card;
+    }
+
+    private static View sourceRow(Context ctx, HealthSources.Source s) {
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout top = new LinearLayout(ctx);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(UiKit.dp(ctx, 10), UiKit.dp(ctx, 10));
+        dlp.rightMargin = UiKit.dp(ctx, 8);
+        top.addView(statusDot(ctx, s.tone(), 10), dlp);
+        TextView name = new TextView(ctx);
+        name.setText(s.name);
+        name.setTextColor(UiKit.TEXT);
+        name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        name.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        top.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        top.addView(UiKit.pill(ctx, s.status != null ? s.status : "Unknown", s.tone()));
+        row.addView(top);
+
+        if (s.notes != null) {
+            TextView n = UiKit.muted(ctx, s.notes);
+            n.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            n.setPadding(UiKit.dp(ctx, 18), UiKit.dp(ctx, 3), 0, 0);
+            row.addView(n);
+        }
+        if (s.lastChecked != null) {
+            TextView lc = UiKit.muted(ctx, "Last checked " + s.lastChecked);
+            lc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            lc.setPadding(UiKit.dp(ctx, 18), UiKit.dp(ctx, 2), 0, 0);
+            row.addView(lc);
+        }
+        return row;
+    }
+
+    private static View statusDot(Context ctx, int tone, int sizeDp) {
+        int color;
+        switch (tone) {
+            case HealthSources.TONE_OK: color = 0xFF16A34A; break;     // green
+            case HealthSources.TONE_WARN: color = 0xFFF59E0B; break;   // amber
+            case HealthSources.TONE_BAD: color = 0xFFDC2626; break;    // red
+            default: color = 0xFF94A3B8;                               // grey
+        }
+        View dot = new View(ctx);
+        dot.setBackground(UiKit.roundRect(color, Color.TRANSPARENT, 0, UiKit.dp(ctx, sizeDp / 2f)));
+        return dot;
+    }
+
+    // ---- 4. CREDIT CARD MAX (virtualized ListView for 2,790+ offers!) -------
+
+    public static View buildCardsScreen(Context ctx, Models.ReportRow row) {
+        LinearLayout container = new LinearLayout(ctx);
+        container.setOrientation(LinearLayout.VERTICAL);
+
+        JSONArray rawOffers = row.data != null ? row.data.optJSONArray("offers") : null;
+        final List<JSONObject> allOffers = new ArrayList<>();
+        Set<String> statusSet = new LinkedHashSet<>();
+        statusSet.add("All");
+        if (rawOffers != null) {
+            for (int i = 0; i < rawOffers.length(); i++) {
+                JSONObject o = rawOffers.optJSONObject(i);
+                if (o == null) continue;
+                allOffers.add(o);
+                String st = Models.optStringOrNull(o, "status");
+                if (st != null) statusSet.add(st);
+            }
+        }
+
+        final String[] activeStatus = {"All"};
+        final List<JSONObject> filtered = new ArrayList<>(allOffers);
+
+        LinearLayout headerCard = UiKit.card(ctx, 12);
+        final TextView countTv = UiKit.eyebrow(ctx, allOffers.size() + " offers · instant native filter", UiKit.GREEN);
+        headerCard.addView(countTv);
+        EditText search = UiKit.input(ctx, "Search merchant, card, category or offer…");
+        search.setSingleLine(true);
+        headerCard.addView(search, UiKit.matchWrap(UiKit.dp(ctx, 6)));
+
+        final ViewGroup chipRow = UiKit.flowRow(ctx, 6, 5);
+        final List<Button> filterBtns = new ArrayList<>();
+        final BaseAdapter adapter = new CardsAdapter(ctx, filtered);
+
+        Runnable applyFilter = () -> {
+            String q = search.getText().toString();
+            String st = activeStatus[0];
+            filtered.clear();
+            for (JSONObject o : allOffers) {
+                if (!"All".equals(st) && !st.equalsIgnoreCase(Models.optStringOrNull(o, "status"))) continue;
+                if (!Models.matchesSearch(q, o)) continue;
+                filtered.add(o);
+            }
+            countTv.setText(filtered.size() + " of " + allOffers.size() + " offers");
+            adapter.notifyDataSetChanged();
+        };
+
+        for (final String st : statusSet) {
+            Button b = new Button(ctx);
+            b.setText(st);
+            b.setAllCaps(false);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            b.setPadding(UiKit.dp(ctx, 10), UiKit.dp(ctx, 4), UiKit.dp(ctx, 10), UiKit.dp(ctx, 4));
+            b.setMinHeight(UiKit.dp(ctx, 30));
+            b.setMinimumHeight(UiKit.dp(ctx, 30));
+            b.setOnClickListener(v -> {
+                activeStatus[0] = st;
+                for (Button fb : filterBtns) styleChipBtn(ctx, fb, fb.getText().toString().equals(st));
+                applyFilter.run();
+            });
+            styleChipBtn(ctx, b, "All".equals(st));
+            filterBtns.add(b);
+            chipRow.addView(b);
+        }
+        if (statusSet.size() > 1) {
+            headerCard.addView(chipRow, UiKit.matchWrap(UiKit.dp(ctx, 8)));
+        }
+        container.addView(headerCard, UiKit.matchWrap(0));
+
+        ListView lv = new ListView(ctx);
+        lv.setDivider(new ColorDrawable(Color.TRANSPARENT));
+        lv.setDividerHeight(UiKit.dp(ctx, 8));
+        lv.setClipToPadding(false);
+        lv.setPadding(0, UiKit.dp(ctx, 10), 0, UiKit.dp(ctx, 20));
+        lv.setAdapter(adapter);
+        container.addView(lv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        search.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) { applyFilter.run(); }
+        });
+        return container;
+    }
+
+    private static final class CardsAdapter extends BaseAdapter {
+        private final Context ctx;
+        private final List<JSONObject> data;
+        CardsAdapter(Context ctx, List<JSONObject> data) { this.ctx = ctx; this.data = data; }
+        @Override public int getCount() { return data.size(); }
+        @Override public Object getItem(int position) { return data.get(position); }
+        @Override public long getItemId(int position) { return position; }
+
+        static final class Holder {
+            TextView merchant, amount, status, cardName, desc, meta;
+        }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            Holder h;
+            LinearLayout root;
+            if (convertView == null) {
+                root = UiKit.card(ctx, 13);
+                h = new Holder();
+
+                LinearLayout top = new LinearLayout(ctx);
+                top.setOrientation(LinearLayout.HORIZONTAL);
+                top.setGravity(Gravity.CENTER_VERTICAL);
+                h.merchant = UiKit.h2(ctx, "");
+                h.merchant.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                top.addView(h.merchant, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                h.amount = new TextView(ctx);
+                h.amount.setTextColor(UiKit.GREEN);
+                h.amount.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                h.amount.setTypeface(Typeface.DEFAULT_BOLD);
+                top.addView(h.amount);
+                root.addView(top);
+
+                h.desc = UiKit.bodyText(ctx, "");
+                h.desc.setPadding(0, UiKit.dp(ctx, 4), 0, 0);
+                root.addView(h.desc);
+
+                LinearLayout bot = new LinearLayout(ctx);
+                bot.setOrientation(LinearLayout.HORIZONTAL);
+                bot.setGravity(Gravity.CENTER_VERTICAL);
+                bot.setPadding(0, UiKit.dp(ctx, 7), 0, 0);
+                h.cardName = UiKit.chip(ctx, "");
+                bot.addView(h.cardName);
+                h.meta = UiKit.muted(ctx, "");
+                h.meta.setPadding(UiKit.dp(ctx, 8), 0, UiKit.dp(ctx, 8), 0);
+                bot.addView(h.meta, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                h.status = UiKit.pill(ctx, "", 0);
+                bot.addView(h.status);
+                root.addView(bot);
+
+                root.setTag(h);
+            } else {
+                root = (LinearLayout) convertView;
+                h = (Holder) root.getTag();
+            }
+            JSONObject o = data.get(position);
+            h.merchant.setText(orDash(Models.optStringOrNull(o, "merchant")));
+            h.amount.setText(orEmpty(Models.optStringOrNull(o, "amount")));
+            h.desc.setText(orDash(Models.optStringOrNull(o, "description")));
+            h.cardName.setText(orDash(Models.optStringOrNull(o, "card")));
+            String exp = Models.optStringOrNull(o, "expiry");
+            String cat = Models.optStringOrNull(o, "category");
+            h.meta.setText(joinNonEmpty(cat, exp != null ? "Exp " + exp : null));
+            String st = orDash(Models.optStringOrNull(o, "status"));
+            h.status.setText(st);
+            int tone = Models.pillTone(st);
+            int fg = tone == 1 ? UiKit.GOOD_FG : tone == 2 ? UiKit.WARN_FG : tone == 3 ? UiKit.BAD_FG : UiKit.NEUTRAL_FG;
+            int bg = tone == 1 ? UiKit.GOOD_BG : tone == 2 ? UiKit.WARN_BG : tone == 3 ? UiKit.BAD_BG : UiKit.NEUTRAL_BG;
+            h.status.setTextColor(fg);
+            h.status.setBackground(UiKit.roundRect(bg, Color.TRANSPARENT, 0, UiKit.dp(ctx, 10)));
+            return root;
+        }
+    }
+
+    // ---- 5. CLAIMS & PAYOUTS ------------------------------------------------
+
+    public static void renderClaims(Context ctx, LinearLayout root, Models.ReportRow row, boolean wide) {
+        JSONObject x = row.data != null ? row.data : new JSONObject();
+        JSONArray cases = x.optJSONArray("cases");
+        if (cases == null) {
+            renderGenericCard(ctx, root, Models.humanLabel(row.reportType), x);
+            return;
+        }
+        double expected = 0;
+        int wait = 0, appr = 0, paid = 0;
+        for (int i = 0; i < cases.length(); i++) {
+            JSONObject c = cases.optJSONObject(i);
+            if (c == null) continue;
+            if (Models.isFiniteDouble(c.opt("expected"))) expected += c.optDouble("expected");
+            String st = c.optString("status", "");
+            if ("waiting".equalsIgnoreCase(st)) wait++;
+            else if ("approved".equalsIgnoreCase(st)) appr++;
+            else if ("paid".equalsIgnoreCase(st)) paid++;
+        }
+        addKpiGrid(ctx, root, Arrays.<View>asList(
+                UiKit.kpiCard(ctx, "Expected", Models.fmtUsd(expected), cases.length() + " cases", 0),
+                UiKit.kpiCard(ctx, "Waiting", String.valueOf(wait), null, UiKit.WARN_FG),
+                UiKit.kpiCard(ctx, "Approved", String.valueOf(appr), null, UiKit.GREEN),
+                UiKit.kpiCard(ctx, "Paid", String.valueOf(paid), null, UiKit.GOOD_FG)
+        ), wide ? 4 : 2, 8);
+
+        LinearLayout listCard = UiKit.card(ctx, 14);
+        listCard.addView(UiKit.h2(ctx, "Cases"));
+        UiKit.addGap(ctx, listCard, 8);
+        GenericRenderer.renderInto(ctx, listCard, "cases", cases, 0);
+        root.addView(listCard, UiKit.matchWrap(UiKit.dp(ctx, 10)));
+    }
+
+    // ---- 6. USAGE -----------------------------------------------------------
+
+    public static void renderUsage(Context ctx, LinearLayout root, Models.ReportRow row, boolean wide) {
+        JSONObject x = row.data != null ? row.data : new JSONObject();
+        double used = Models.isFiniteDouble(x.opt("used")) ? x.optDouble("used") : 0;
+        double cap = Models.isFiniteDouble(x.opt("cap")) ? x.optDouble("cap") : 100;
+        int pct = cap > 0 ? (int) Math.round(Math.min(100, Math.max(0, (used / cap) * 100.0))) : 0;
+
+        LinearLayout hero = UiKit.darkHeroCard(ctx, 16);
+        hero.addView(UiKit.eyebrow(ctx, "WEEKLY USAGE", UiKit.LIME));
+        TextView big = new TextView(ctx);
+        big.setText(Models.fmtNum(used, 1) + " / " + Models.fmtNum(cap, 0) + "  (" + pct + "%)");
+        big.setTextColor(Color.WHITE);
+        big.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
+        big.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        big.setPadding(0, UiKit.dp(ctx, 4), 0, UiKit.dp(ctx, 8));
+        hero.addView(big);
+
+        ProgressBar pb = new ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal);
+        pb.setMax(100);
+        pb.setProgress(pct);
+        pb.getProgressDrawable().setColorFilter(pct >= 85 ? 0xFFF87171 : UiKit.LIME, android.graphics.PorterDuff.Mode.SRC_IN);
+        hero.addView(pb, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(ctx, 10)));
+
+        String reset = Models.optStringOrNull(x, "reset");
+        if (reset != null) {
+            TextView rt = new TextView(ctx);
+            rt.setText("Resets " + Models.fmtStamp(reset));
+            rt.setTextColor(UiKit.MUTED_LIGHT);
+            rt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            rt.setPadding(0, UiKit.dp(ctx, 6), 0, 0);
+            hero.addView(rt);
+        }
+        root.addView(hero, UiKit.matchWrap(0));
+
+        JSONArray proposals = x.optJSONArray("proposals");
+        if (proposals != null && proposals.length() > 0) {
+            LinearLayout pc = UiKit.card(ctx, 14);
+            pc.addView(UiKit.h2(ctx, "Top proposals"));
+            UiKit.addGap(ctx, pc, 8);
+            GenericRenderer.renderInto(ctx, pc, "proposals", proposals, 0);
+            root.addView(pc, UiKit.matchWrap(UiKit.dp(ctx, 10)));
+        }
+
+        JSONArray bots = x.optJSONArray("bots");
+        if (bots != null && bots.length() > 0) {
+            List<JSONObject> sorted = new ArrayList<>();
+            for (int i = 0; i < bots.length(); i++) {
+                JSONObject b = bots.optJSONObject(i);
+                if (b != null) sorted.add(b);
+            }
+            Collections.sort(sorted, Comparator.comparingDouble((JSONObject b) -> b.optDouble("share", 0)).reversed());
+            LinearLayout bc = UiKit.card(ctx, 14);
+            bc.addView(UiKit.h2(ctx, "Usage by bot"));
+            UiKit.addGap(ctx, bc, 8);
+            for (int i = 0; i < sorted.size(); i++) {
+                JSONObject b = sorted.get(i);
+                bc.addView(GenericRenderer.stackedRecordCard(ctx, b, 1), UiKit.matchWrap(i == 0 ? 0 : UiKit.dp(ctx, 8)));
+            }
+            root.addView(bc, UiKit.matchWrap(UiKit.dp(ctx, 10)));
+        }
+    }
+
+    // ---- 7 & 8. UNITED / PRIVACY / GENERIC ----------------------------------
+
+    public static void renderGenericCard(Context ctx, LinearLayout root, String heading, JSONObject data) {
+        LinearLayout c = UiKit.card(ctx, 14);
+        if (heading != null && !heading.isEmpty()) {
+            c.addView(UiKit.h2(ctx, heading));
+            UiKit.addGap(ctx, c, 8);
+        }
+        GenericRenderer.renderInto(ctx, c, heading, data == null ? new JSONObject() : data, 0);
+        root.addView(c, UiKit.matchWrap(0));
+    }
+
+    // ---- Helpers ------------------------------------------------------------
+
+    public static void addKpiGrid(Context ctx, LinearLayout parent, List<View> items, int cols, int gapDp) {
+        int c = Math.max(1, cols);
+        for (int i = 0; i < items.size(); i += c) {
+            LinearLayout row = UiKit.gridRow(ctx, gapDp);
+            for (int j = 0; j < c; j++) {
+                if (i + j < items.size()) {
+                    UiKit.addGridCell(ctx, row, items.get(i + j), gapDp, j == 0);
+                } else {
+                    UiKit.addGridSpacer(ctx, row, gapDp);
+                }
+            }
+            parent.addView(row, UiKit.matchWrap(i == 0 ? UiKit.dp(ctx, 10) : UiKit.dp(ctx, gapDp)));
+        }
+    }
+
+    private static void styleChipBtn(Context ctx, Button b, boolean selected) {
+        b.setTextColor(selected ? Color.WHITE : UiKit.NAVY);
+        b.setBackground(UiKit.roundRect(
+                selected ? UiKit.NAVY : UiKit.NEUTRAL_BG,
+                selected ? UiKit.NAVY : UiKit.BORDER,
+                UiKit.dp(ctx, 1), UiKit.dp(ctx, 14)));
+    }
+
+    private static JSONObject objOrScalar(Object v, String key) {
+        if (v instanceof JSONObject) return (JSONObject) v;
+        return wrap(key, v);
+    }
+
+    private static JSONObject wrap(String key, Object v) {
+        JSONObject o = new JSONObject();
+        try { if (v != null) o.put(key, v); } catch (Exception ignored) {}
+        return o;
+    }
+
+    private static Object pick(Object... vals) {
+        for (Object v : vals) {
+            if (v == null || v == JSONObject.NULL) continue;
+            if (v instanceof String && ((String) v).trim().isEmpty()) continue;
+            return v;
+        }
+        return null;
+    }
+
+    private static String pickStr(Object a, Object b, String fallback) {
+        Object p = pick(a, b);
+        return p != null ? DisplayText.of(p) : fallback;
+    }
+
+    private static String fmtVal(Object v, String unit, int dec) {
+        if (v == null || v == JSONObject.NULL) return "—";
+        if (Models.isFiniteDouble(v)) {
+            return Models.fmtNum(((Number) v).doubleValue(), dec) + (unit == null || unit.isEmpty() ? "" : " " + unit);
+        }
+        String s = DisplayText.of(v);
+        return s.isEmpty() ? "—" : s;
+    }
+
+    private static void addDelta(List<String> out, String label, Object v, String unit) {
+        if (v == null || v == JSONObject.NULL) return;
+        if (Models.isFiniteDouble(v)) {
+            double d = ((Number) v).doubleValue();
+            String sign = d > 0 ? "+" : (d < 0 ? "−" : "±");
+            out.add(label + " " + sign + Models.fmtNum(Math.abs(d), 1) + " " + unit);
+        } else {
+            String s = DisplayText.of(v);
+            if (!s.isEmpty()) out.add(label + " " + s);
+        }
+    }
+
+    private static String joinNonEmpty(String... parts) {
+        StringBuilder sb = new StringBuilder();
+        for (String p : parts) {
+            if (p == null || p.trim().isEmpty()) continue;
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append(p.trim());
+        }
+        return sb.toString();
+    }
+
+    private static String orDash(String s) { return s == null || s.isEmpty() ? "—" : s; }
+    private static String orEmpty(String s) { return s == null ? "" : s; }
+}

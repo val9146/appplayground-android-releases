@@ -1,0 +1,420 @@
+package space.appplayground.app;
+
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.Context;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
+import android.provider.MediaStore;
+
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Pure HTTPS REST client for App Playground 2.0.1.
+ * Enforces server rules:
+ *  - No query strings anywhere
+ *  - Origin: https://appplayground.space and Content-Type: application/json on every POST
+ *  - __Host-apg cookie persisted via Android Keystore AES-GCM
+ *  - Never logs passwords or cookie values
+ */
+public final class ApiClient {
+    public static final class ApiException extends IOException {
+        public final int status;
+        public ApiException(int status, String message) {
+            super(message);
+            this.status = status;
+        }
+    }
+
+    public static final class PdfResult {
+        public final Uri uri;
+        public final String displayName;
+        public final long bytes;
+        public PdfResult(Uri uri, String displayName, long bytes) {
+            this.uri = uri;
+            this.displayName = displayName;
+            this.bytes = bytes;
+        }
+    }
+
+    private final SessionStore store;
+
+    public ApiClient(SessionStore store) {
+        this.store = store;
+    }
+
+    public boolean hasCookie() {
+        return store.getCookie() != null;
+    }
+
+    public Models.AuthStatus getAuthMethods() throws IOException {
+        HttpResp r = request("GET", "/auth/methods", null, false);
+        if (r.code >= 200 && r.code < 300) return Models.parseAuthMethods(r.body);
+        return new Models.AuthStatus(true, false);
+    }
+
+    public Models.LoginResult loginPassword(String password) throws IOException {
+        JSONObject body = new JSONObject();
+        try {
+            body.put("password", password);
+        } catch (Exception e) {
+            throw new ApiException(400, "Invalid password input");
+        }
+        HttpResp r = request("POST", "/auth/password", body.toString(), false);
+        if (r.code == 429) throw new ApiException(429, "Too many attempts. Try again later.");
+        if (r.code == 401 || r.code == 403) throw new ApiException(r.code, "Incorrect password.");
+        if (r.code < 200 || r.code >= 300) {
+            throw new ApiException(r.code, Models.parseErrorMessage(r.body, "Sign-in failed."));
+        }
+        String cookieVal = Models.extractCookieValue(r.setCookies, Models.COOKIE_NAME);
+        if (cookieVal == null || cookieVal.isEmpty()) {
+            throw new ApiException(500, "Server did not issue a session cookie.");
+        }
+        boolean mustChange = false;
+        try {
+            mustChange = new JSONObject(r.body).optBoolean("must_change", false);
+        } catch (Exception ignored) {}
+        store.saveCookie(cookieVal, mustChange);
+        return new Models.LoginResult(true, mustChange, cookieVal);
+    }
+
+    public void touchSession() throws IOException {
+        HttpResp r = request("POST", "/api/touch", "{}", true);
+        if (r.code == 401) {
+            store.clear();
+            throw new ApiException(401, "Session expired");
+        }
+    }
+
+    public void lock() {
+        try {
+            request("POST", "/api/lock", "{}", true);
+        } catch (Exception ignored) {
+        } finally {
+            store.clear();
+        }
+    }
+
+    public Models.SettingsInfo getSettings() throws IOException {
+        HttpResp r = request("GET", "/api/settings", null, true);
+        checkAuth(r);
+        if (r.code < 200 || r.code >= 300) {
+            throw new ApiException(r.code, Models.parseErrorMessage(r.body, "Could not load settings."));
+        }
+        try {
+            return Models.parseSettings(r.body);
+        } catch (Exception e) {
+            throw new ApiException(500, "Invalid settings response.");
+        }
+    }
+
+    public void changePassword(String current, String next, String confirm) throws IOException {
+        JSONObject body = new JSONObject();
+        try {
+            body.put("current", current);
+            body.put("password", next);
+            body.put("confirm", confirm);
+        } catch (Exception e) {
+            throw new ApiException(400, "Invalid input");
+        }
+        HttpResp r = request("POST", "/api/settings/password", body.toString(), true);
+        if (r.code < 200 || r.code >= 300) {
+            throw new ApiException(r.code, Models.parseErrorMessage(r.body, "Could not change password."));
+        }
+        String newCookie = Models.extractCookieValue(r.setCookies, Models.COOKIE_NAME);
+        if (newCookie != null && !newCookie.isEmpty()) {
+            store.saveCookie(newCookie, false);
+        } else {
+            store.setRestricted(false);
+        }
+    }
+
+    public Models.LanesState getLanes() throws IOException {
+        HttpResp r = request("GET", "/api/lanes", null, true);
+        checkAuth(r);
+        if (r.code == 403 && r.body.contains("Password change required")) {
+            store.setRestricted(true);
+            throw new ApiException(403, "Password change required");
+        }
+        if (r.code < 200 || r.code >= 300) {
+            throw new ApiException(r.code, Models.parseErrorMessage(r.body, "Could not load App Playground."));
+        }
+        try {
+            Models.LanesState state = Models.parseLanes(r.body);
+            store.setRestricted(false);
+            store.saveUnreadCache(state.unread, state.unreadTotal, state.today);
+            return state;
+        } catch (Exception e) {
+            throw new ApiException(500, "Malformed lanes payload.");
+        }
+    }
+
+    public static final class LanePayload {
+        public final String today;
+        public final List<Models.ReportRow> reports;
+        public LanePayload(String today, List<Models.ReportRow> reports) {
+            this.today = today;
+            this.reports = reports;
+        }
+    }
+
+    public LanePayload getLaneReports(String lane) throws IOException {
+        HttpResp r = request("GET", "/api/" + lane, null, true);
+        checkAuth(r);
+        if (r.code < 200 || r.code >= 300) {
+            throw new ApiException(r.code, Models.parseErrorMessage(r.body, "Could not load " + Models.laneTitle(lane)));
+        }
+        try {
+            return new LanePayload(Models.parseLaneToday(r.body), Models.parseLaneReports(r.body));
+        } catch (Exception e) {
+            throw new ApiException(500, "Could not parse " + Models.laneTitle(lane));
+        }
+    }
+
+    public Models.UnreadUpdate markRead(String lane, String key, int revision) throws IOException {
+        JSONObject body = new JSONObject();
+        try {
+            body.put("key", key);
+            body.put("revision", revision);
+        } catch (Exception e) {
+            throw new ApiException(400, "Invalid read marker");
+        }
+        HttpResp r = request("POST", "/api/" + lane + "/read", body.toString(), true);
+        checkAuth(r);
+        if (r.code < 200 || r.code >= 300) {
+            throw new ApiException(r.code, Models.parseErrorMessage(r.body, "Could not mark report read."));
+        }
+        try {
+            Models.UnreadUpdate u = Models.parseUnread(r.body);
+            store.saveUnreadCache(u.unread, u.unreadTotal, null);
+            return u;
+        } catch (Exception e) {
+            throw new ApiException(500, "Invalid unread update.");
+        }
+    }
+
+    public void editReturn(String date, int revision, String id,
+                           String requested, String sent, String received, String hitQuicken,
+                           String notes) throws IOException {
+        JSONObject dates = new JSONObject();
+        JSONObject body = new JSONObject();
+        try {
+            dates.put("requested", emptyToNull(requested));
+            dates.put("sent", emptyToNull(sent));
+            dates.put("received", emptyToNull(received));
+            dates.put("hit_quicken", emptyToNull(hitQuicken));
+            body.put("date", date);
+            body.put("revision", revision);
+            body.put("id", id);
+            body.put("dates", dates);
+            body.put("notes", notes == null ? "" : notes.trim());
+        } catch (Exception e) {
+            throw new ApiException(400, "Invalid return update.");
+        }
+        HttpResp r = request("POST", "/api/returns/edit", body.toString(), true);
+        checkAuth(r);
+        if (r.code == 409) {
+            throw new ApiException(409, "Report updated on server. Refresh and try again.");
+        }
+        if (r.code < 200 || r.code >= 300) {
+            throw new ApiException(r.code, Models.parseErrorMessage(r.body, "Check date order and notes."));
+        }
+    }
+
+    /**
+     * Fetches single-use 30s SSO launch URL by stopping at the 302 redirect.
+     */
+    public String resolveSsoLaunch(String appSlug) throws IOException {
+        String cookie = store.getCookie();
+        if (cookie == null) throw new ApiException(401, "Sign in required");
+        URL url = new URL(Models.ORIGIN + "/api/sso/launch/" + appSlug);
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        try {
+            conn.setRequestMethod("GET");
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(20000);
+            conn.setUseCaches(false);
+            conn.setRequestProperty("Cookie", Models.COOKIE_NAME + "=" + cookie);
+            conn.setRequestProperty("Accept", "*/*");
+            int code = conn.getResponseCode();
+            if (code == 401) {
+                store.clear();
+                throw new ApiException(401, "Session expired");
+            }
+            if (code == 302 || code == 303 || code == 307 || code == 308) {
+                String loc = Models.extractSsoLocation(conn.getHeaderField("Location"));
+                if (loc != null) return loc;
+            }
+            String errBody = readStream(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+            throw new ApiException(code, Models.parseErrorMessage(errBody, "Single sign-on launch unavailable."));
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    /**
+     * Streams /api/returns/friday.pdf with session cookie straight to Downloads.
+     */
+    public PdfResult downloadFridayPdf(Context ctx) throws IOException {
+        String cookie = store.getCookie();
+        if (cookie == null) throw new ApiException(401, "Sign in required");
+        URL url = new URL(Models.ORIGIN + "/api/returns/friday.pdf");
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        try {
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(30000);
+            conn.setUseCaches(false);
+            conn.setRequestProperty("Cookie", Models.COOKIE_NAME + "=" + cookie);
+            int code = conn.getResponseCode();
+            if (code == 401) {
+                store.clear();
+                throw new ApiException(401, "Session expired");
+            }
+            if (code < 200 || code >= 300) {
+                throw new ApiException(code, "Could not download Friday PDF (HTTP " + code + ").");
+            }
+            String disp = conn.getHeaderField("Content-Disposition");
+            String fileName = "returns-friday.pdf";
+            if (disp != null && disp.contains("filename=")) {
+                String fn = disp.substring(disp.indexOf("filename=") + 9).replace("\"", "").trim();
+                int semi = fn.indexOf(';');
+                if (semi > 0) fn = fn.substring(0, semi).trim();
+                if (fn.endsWith(".pdf") && fn.length() < 80) fileName = fn;
+            }
+
+            InputStream in = conn.getInputStream();
+            if (Build.VERSION.SDK_INT >= 29) {
+                ContentResolver cr = ctx.getContentResolver();
+                ContentValues cv = new ContentValues();
+                cv.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+                cv.put(MediaStore.Downloads.MIME_TYPE, "application/pdf");
+                cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                cv.put(MediaStore.Downloads.IS_PENDING, 1);
+                Uri uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                if (uri == null) throw new IOException("Could not create download entry.");
+                long total = 0;
+                try (OutputStream out = cr.openOutputStream(uri)) {
+                    if (out == null) throw new IOException("Could not open output stream.");
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) >= 0) {
+                        out.write(buf, 0, n);
+                        total += n;
+                    }
+                }
+                ContentValues done = new ContentValues();
+                done.put(MediaStore.Downloads.IS_PENDING, 0);
+                cr.update(uri, done, null, null);
+                return new PdfResult(uri, fileName, total);
+            } else {
+                File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                if (!dir.exists()) dir.mkdirs();
+                File f = new File(dir, fileName);
+                long total = 0;
+                try (FileOutputStream out = new FileOutputStream(f)) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) >= 0) {
+                        out.write(buf, 0, n);
+                        total += n;
+                    }
+                }
+                return new PdfResult(Uri.fromFile(f), fileName, total);
+            }
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    private static Object emptyToNull(String s) {
+        if (s == null || s.trim().isEmpty()) return JSONObject.NULL;
+        return s.trim();
+    }
+
+    private void checkAuth(HttpResp r) throws ApiException {
+        if (r.code == 401) {
+            store.clear();
+            throw new ApiException(401, "Session expired");
+        }
+    }
+
+    private static final class HttpResp {
+        final int code;
+        final String body;
+        final List<String> setCookies;
+        HttpResp(int code, String body, List<String> setCookies) {
+            this.code = code;
+            this.body = body;
+            this.setCookies = setCookies;
+        }
+    }
+
+    private HttpResp request(String method, String path, String jsonBody, boolean sendCookie) throws IOException {
+        if (path.contains("?")) throw new ApiException(400, "Query strings are not allowed");
+        URL url = new URL(Models.ORIGIN + path);
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        try {
+            conn.setRequestMethod(method);
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(25000);
+            conn.setUseCaches(false);
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestProperty("Accept", "application/json");
+            if (sendCookie) {
+                String cookie = store.getCookie();
+                if (cookie == null) throw new ApiException(401, "Sign in required");
+                conn.setRequestProperty("Cookie", Models.COOKIE_NAME + "=" + cookie);
+            }
+            if ("POST".equals(method)) {
+                conn.setRequestProperty("Origin", Models.ORIGIN);
+                conn.setRequestProperty("Content-Type", "application/json");
+                conn.setDoOutput(true);
+                byte[] bytes = (jsonBody == null ? "{}" : jsonBody).getBytes(StandardCharsets.UTF_8);
+                conn.setFixedLengthStreamingMode(bytes.length);
+                try (OutputStream out = conn.getOutputStream()) {
+                    out.write(bytes);
+                }
+            }
+            int code = conn.getResponseCode();
+            InputStream stream = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            String body = readStream(stream);
+            Map<String, List<String>> hdrs = conn.getHeaderFields();
+            List<String> setCookies = null;
+            for (Map.Entry<String, List<String>> e : hdrs.entrySet()) {
+                if (e.getKey() != null && e.getKey().equalsIgnoreCase("Set-Cookie")) {
+                    setCookies = e.getValue();
+                    break;
+                }
+            }
+            return new HttpResp(code, body, setCookies);
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    private static String readStream(InputStream in) throws IOException {
+        if (in == null) return "";
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) >= 0) {
+            out.write(buf, 0, n);
+        }
+        return out.toString("UTF-8");
+    }
+}

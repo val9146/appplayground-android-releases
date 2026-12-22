@@ -1,0 +1,2002 @@
+package space.appplayground.app;
+
+import android.app.Activity;
+import android.app.Dialog;
+import android.content.ActivityNotFoundException;
+import android.content.Context;
+import android.content.Intent;
+import android.content.res.Configuration;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.autofill.AutofillManager;
+import android.view.inputmethod.EditorInfo;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.Spinner;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * App Playground v2.1.0 — 100% Native Android Application for Galaxy Z Fold 8 Ultra.
+ * Zero WebView anywhere. Adaptive Navigation Rail (>=600dp unfolded) and
+ * Bottom Navigation Bar (<600dp cover), no-scroll 8-tile Reports Hub when unfolded,
+ * native Canvas charts, virtualized Credit Card Max offers, interactive Return Track
+ * timeline editor, direct SSO handoff via 302 redirect, and live unread widgets.
+ */
+public class MainActivity extends Activity {
+    private enum Tab { HOME, REPORTS, SEARCH, SETTINGS }
+
+    private SessionStore store;
+    private ApiClient api;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final ExecutorService bg = Executors.newFixedThreadPool(4);
+    private ScheduledExecutorService ticker;
+
+    // Navigation & state preserved across fold/unfold
+    private boolean signedIn = false;
+    private boolean restricted = false;
+    private Tab currentTab = Tab.HOME;
+    private String activeLane = null; // null = hub/tab root, non-null = inside report lane detail
+    private String activeReportType = null;
+    private String activeReturnFilter = "All";
+    private String pendingDeepLink = null;
+    private String searchQuery = "";
+    private long lastUserTouchMs = 0L;
+    private long lastTouchSentMs = 0L;
+    private boolean isForeground = false;
+
+    // Live data cache
+    private Models.LanesState lanesState = null;
+    private Models.SettingsInfo settingsInfo = null;
+    private final Map<String, List<Models.ReportRow>> laneReports = new HashMap<>();
+    private final Map<String, String> laneToday = new HashMap<>();
+    private Models.ReportRow selectedRow = null;
+    private boolean searchLoading = false;
+
+    // App Updates (GitHub Releases) state — survives Settings re-renders
+    private UpdateChecker.Result updateResult = null;
+    private boolean updateChecking = false;
+    private String updateProgress = null;          // non-null while downloading
+    private boolean installPendingPermission = false;
+    private LinearLayout updatesBody = null;
+
+    // Shell views
+    private FrameLayout rootFrame;
+    private LinearLayout shellRoot;
+    private FrameLayout contentHost;
+    private LinearLayout navContainer;
+    private int insetTop = 0, insetBottom = 0, insetLeft = 0, insetRight = 0;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        store = new SessionStore(this);
+        api = new ApiClient(store);
+        lastUserTouchMs = System.currentTimeMillis();
+
+        Window w = getWindow();
+        if (w != null) {
+            w.setStatusBarColor(UiKit.NAVY);
+            w.setNavigationBarColor(UiKit.NAVY_DEEP);
+        }
+
+        rootFrame = new FrameLayout(this);
+        rootFrame.setBackgroundColor(UiKit.BG);
+        rootFrame.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_AUTO);
+        rootFrame.setOnApplyWindowInsetsListener((v, insets) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets sys = insets.getInsets(
+                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                insetTop = sys.top;
+                insetBottom = sys.bottom;
+                insetLeft = sys.left;
+                insetRight = sys.right;
+            } else {
+                insetTop = insets.getSystemWindowInsetTop();
+                insetBottom = insets.getSystemWindowInsetBottom();
+                insetLeft = insets.getSystemWindowInsetLeft();
+                insetRight = insets.getSystemWindowInsetRight();
+            }
+            applyShellInsets();
+            return insets;
+        });
+        setContentView(rootFrame);
+
+        captureDeepLink(getIntent());
+        bootstrapSession();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        captureDeepLink(intent);
+        if (signedIn && !restricted && pendingDeepLink != null) {
+            handlePendingDeepLink();
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        isForeground = true;
+        lastUserTouchMs = System.currentTimeMillis();
+        startTicker();
+        if (installPendingPermission) {
+            installPendingPermission = false;
+            if (canInstallPackages()) launchInstaller();
+            else toast("Allow installs from App Playground to finish the update.");
+        }
+        if (signedIn && !restricted) {
+            bg.execute(() -> {
+                try {
+                    api.touchSession();
+                    Models.LanesState s = api.getLanes();
+                    ui.post(() -> {
+                        lanesState = s;
+                        WidgetHelper.refreshAll(MainActivity.this);
+                        refreshNavBadges();
+                        if (currentTab == Tab.HOME || (currentTab == Tab.REPORTS && activeLane == null)) {
+                            renderCurrent();
+                        }
+                    });
+                } catch (ApiClient.ApiException e) {
+                    if (e.status == 401) ui.post(this::forceSignOutLocal);
+                } catch (Exception ignored) {}
+            });
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        isForeground = false;
+        stopTicker();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        stopTicker();
+        bg.shutdownNow();
+    }
+
+    @Override
+    public void onUserInteraction() {
+        super.onUserInteraction();
+        lastUserTouchMs = System.currentTimeMillis();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        // Seamless Z Fold 8 Ultra fold/unfold transition — preserve all state!
+        if (signedIn) {
+            rebuildShell();
+            renderCurrent();
+        } else {
+            renderLogin(null);
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (signedIn && !restricted) {
+            if (currentTab == Tab.REPORTS && activeLane != null) {
+                activeLane = null;
+                selectedRow = null;
+                activeReportType = null;
+                renderCurrent();
+                return;
+            }
+            if (currentTab != Tab.HOME) {
+                currentTab = Tab.HOME;
+                activeLane = null;
+                renderCurrent();
+                return;
+            }
+        }
+        super.onBackPressed();
+    }
+
+    private void startTicker() {
+        stopTicker();
+        ticker = Executors.newSingleThreadScheduledExecutor();
+        ticker.scheduleAtFixedRate(() -> {
+            if (!isForeground || !signedIn) return;
+            long now = System.currentTimeMillis();
+            if (now - lastUserTouchMs >= 580_000L) {
+                // Idle near server 10-min limit -> refresh touch if user was active recently
+                return;
+            }
+            if (lastUserTouchMs > lastTouchSentMs) {
+                lastTouchSentMs = now;
+                try { api.touchSession(); } catch (ApiClient.ApiException e) {
+                    if (e.status == 401) { ui.post(this::forceSignOutLocal); return; }
+                } catch (Exception ignored) {}
+            }
+            if (!restricted) {
+                try {
+                    Models.LanesState s = api.getLanes();
+                    ui.post(() -> {
+                        lanesState = s;
+                        WidgetHelper.refreshAll(MainActivity.this);
+                        refreshNavBadges();
+                    });
+                } catch (ApiClient.ApiException e) {
+                    if (e.status == 401) ui.post(this::forceSignOutLocal);
+                } catch (Exception ignored) {}
+            }
+        }, 45, 60, TimeUnit.SECONDS);
+    }
+
+    private void stopTicker() {
+        if (ticker != null) {
+            ticker.shutdownNow();
+            ticker = null;
+        }
+    }
+
+    // ---- Responsive helpers -------------------------------------------------
+
+    private boolean isWide() {
+        return getResources().getConfiguration().screenWidthDp >= 600;
+    }
+
+    private boolean isLandscape() {
+        Configuration c = getResources().getConfiguration();
+        return c.screenWidthDp > c.screenHeightDp;
+    }
+
+    private void applyShellInsets() {
+        if (rootFrame == null) return;
+        rootFrame.setPadding(insetLeft, insetTop, insetRight, insetBottom);
+    }
+
+    // ---- Session & Auth -----------------------------------------------------
+
+    private void bootstrapSession() {
+        if (!api.hasCookie()) {
+            renderLogin(null);
+            return;
+        }
+        renderSplash();
+        bg.execute(() -> {
+            try {
+                api.touchSession();
+                Models.LanesState state = api.getLanes();
+                ui.post(() -> {
+                    signedIn = true;
+                    restricted = false;
+                    lanesState = state;
+                    WidgetHelper.refreshAll(MainActivity.this);
+                    rebuildShell();
+                    if (pendingDeepLink != null) handlePendingDeepLink();
+                    else renderCurrent();
+                });
+            } catch (ApiClient.ApiException e) {
+                if (e.status == 403 && e.getMessage().contains("Password change")) {
+                    ui.post(() -> {
+                        signedIn = true;
+                        restricted = true;
+                        currentTab = Tab.SETTINGS;
+                        rebuildShell();
+                        renderCurrent();
+                    });
+                } else {
+                    store.clear();
+                    ui.post(() -> renderLogin(null));
+                }
+            } catch (Exception e) {
+                ui.post(() -> renderLogin("Network unavailable. Check connection and sign in."));
+            }
+        });
+    }
+
+    private void forceSignOutLocal() {
+        store.clear();
+        signedIn = false;
+        restricted = false;
+        lanesState = null;
+        laneReports.clear();
+        activeLane = null;
+        selectedRow = null;
+        renderLogin("Session expired. Please sign in again.");
+    }
+
+    private void renderSplash() {
+        rootFrame.removeAllViews();
+        LinearLayout ll = new LinearLayout(this);
+        ll.setOrientation(LinearLayout.VERTICAL);
+        ll.setGravity(Gravity.CENTER);
+        ll.setBackgroundColor(UiKit.NAVY);
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.ic_apg_mark);
+        ll.addView(logo, new LinearLayout.LayoutParams(UiKit.dp(this, 64), UiKit.dp(this, 64)));
+        ProgressBar pb = new ProgressBar(this);
+        pb.getIndeterminateDrawable().setColorFilter(UiKit.LIME, android.graphics.PorterDuff.Mode.SRC_IN);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(UiKit.dp(this, 32), UiKit.dp(this, 32));
+        plp.topMargin = UiKit.dp(this, 18);
+        ll.addView(pb, plp);
+        rootFrame.addView(ll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        applyShellInsets();
+    }
+
+    private void renderLogin(String initialError) {
+        rootFrame.removeAllViews();
+        ScrollView sv = new ScrollView(this);
+        sv.setFillViewport(true);
+        sv.setBackgroundColor(UiKit.NAVY);
+
+        LinearLayout outer = new LinearLayout(this);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setGravity(Gravity.CENTER);
+        int pad = UiKit.dp(this, 24);
+        outer.setPadding(pad, pad, pad, pad);
+
+        LinearLayout card = UiKit.card(this, 24);
+        card.setBackground(UiKit.roundRect(UiKit.CARD, 0xFF284650, UiKit.dp(this, 1), UiKit.dp(this, 22)));
+        int maxW = Math.min(getResources().getDisplayMetrics().widthPixels - UiKit.dp(this, 36), UiKit.dp(this, 440));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(maxW, ViewGroup.LayoutParams.WRAP_CONTENT);
+
+        // Brand mark
+        LinearLayout brandRow = new LinearLayout(this);
+        brandRow.setOrientation(LinearLayout.HORIZONTAL);
+        brandRow.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView mark = new ImageView(this);
+        mark.setImageResource(R.drawable.ic_apg_mark_light);
+        brandRow.addView(mark, new LinearLayout.LayoutParams(UiKit.dp(this, 38), UiKit.dp(this, 38)));
+        LinearLayout brandTxt = new LinearLayout(this);
+        brandTxt.setOrientation(LinearLayout.VERTICAL);
+        brandTxt.setPadding(UiKit.dp(this, 12), 0, 0, 0);
+        TextView name = new TextView(this);
+        name.setText("App Playground");
+        name.setTextColor(UiKit.NAVY);
+        name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21);
+        name.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        TextView sub = UiKit.muted(this, "appplayground.space · Native Android");
+        brandTxt.addView(name);
+        brandTxt.addView(sub);
+        brandRow.addView(brandTxt);
+        card.addView(brandRow);
+
+        UiKit.addGap(this, card, 18);
+        card.addView(UiKit.eyebrow(this, "OWNER ACCESS", UiKit.GREEN));
+        TextView heading = new TextView(this);
+        heading.setText("Sign in once.\nStay signed in.");
+        heading.setTextColor(UiKit.TEXT);
+        heading.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
+        heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        heading.setPadding(0, UiKit.dp(this, 4), 0, 0);
+        card.addView(heading);
+
+        UiKit.addGap(this, card, 16);
+        card.addView(UiKit.eyebrow(this, "Password", UiKit.MUTED));
+
+        // Password input with native show/hide toggle
+        LinearLayout pwRow = new LinearLayout(this);
+        pwRow.setOrientation(LinearLayout.HORIZONTAL);
+        pwRow.setGravity(Gravity.CENTER_VERTICAL);
+        pwRow.setBackground(UiKit.roundRect(UiKit.CARD, UiKit.BORDER, UiKit.dp(this, 1.3f), UiKit.dp(this, 12)));
+        pwRow.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 2), UiKit.dp(this, 6), UiKit.dp(this, 2));
+
+        final EditText pwEt = new EditText(this);
+        pwEt.setHint("App Playground password");
+        pwEt.setHintTextColor(0xFF8399A0);
+        pwEt.setTextColor(UiKit.TEXT);
+        pwEt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        pwEt.setBackground(null);
+        pwEt.setSingleLine(true);
+        pwEt.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        pwEt.setImeOptions(EditorInfo.IME_ACTION_GO);
+        // Android Autofill / 1Password: explicit password hints + eligibility
+        pwEt.setAutofillHints(View.AUTOFILL_HINT_PASSWORD, "current-password");
+        pwEt.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_YES);
+        pwEt.setOnFocusChangeListener((v, hasFocus) -> { if (hasFocus) requestAutofillFor(v); });
+        pwEt.setOnClickListener(this::requestAutofillFor);
+
+        // Hidden 1px username field: some password managers key on username+password pairs.
+        // It is never read or sent anywhere — login stays password-only as the server expects.
+        final EditText userEt = new EditText(this);
+        userEt.setSingleLine(true);
+        userEt.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        userEt.setAutofillHints(View.AUTOFILL_HINT_USERNAME);
+        userEt.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_YES);
+        userEt.setBackground(null);
+        userEt.setAlpha(0f);
+        userEt.setFocusable(false);
+        userEt.setFocusableInTouchMode(false);
+        userEt.setCursorVisible(false);
+        userEt.setPadding(0, 0, 0, 0);
+        userEt.setTextSize(TypedValue.COMPLEX_UNIT_PX, 1);
+        userEt.setContentDescription("Username (autofill)");
+        userEt.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        pwRow.addView(userEt, new LinearLayout.LayoutParams(1, 1));
+
+        pwRow.addView(pwEt, new LinearLayout.LayoutParams(0, UiKit.dp(this, 46), 1f));
+
+        final boolean[] showing = {false};
+        final Button toggle = new Button(this);
+        toggle.setText("Show");
+        toggle.setAllCaps(false);
+        toggle.setTextColor(UiKit.GREEN);
+        toggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        toggle.setBackground(null);
+        toggle.setOnClickListener(v -> {
+            showing[0] = !showing[0];
+            int sel = pwEt.getSelectionEnd();
+            pwEt.setInputType(showing[0]
+                    ? (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD)
+                    : (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD));
+            pwEt.setSelection(Math.max(0, sel));
+            toggle.setText(showing[0] ? "Hide" : "Show");
+        });
+        pwRow.addView(toggle);
+        card.addView(pwRow, UiKit.matchWrap(UiKit.dp(this, 5)));
+
+        final TextView errTv = new TextView(this);
+        errTv.setTextColor(UiKit.BAD_FG);
+        errTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        errTv.setPadding(0, UiKit.dp(this, 8), 0, 0);
+        if (initialError != null && !initialError.isEmpty()) {
+            errTv.setText(initialError);
+            errTv.setVisibility(View.VISIBLE);
+        } else {
+            errTv.setVisibility(View.GONE);
+        }
+        card.addView(errTv);
+
+        final Button signInBtn = UiKit.primaryButton(this, "Sign In");
+        LinearLayout.LayoutParams blp = UiKit.matchWrap(UiKit.dp(this, 12));
+        blp.height = UiKit.dp(this, 48);
+        card.addView(signInBtn, blp);
+
+        TextView note = UiKit.muted(this, "Encrypted on-device session via Android Keystore (AES-256-GCM). No WebView.");
+        note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        note.setPadding(0, UiKit.dp(this, 12), 0, 0);
+        card.addView(note);
+
+        Runnable submit = () -> {
+            String pwd = pwEt.getText().toString();
+            if (pwd.isEmpty()) {
+                errTv.setText("Enter your password.");
+                errTv.setVisibility(View.VISIBLE);
+                return;
+            }
+            errTv.setVisibility(View.GONE);
+            signInBtn.setEnabled(false);
+            signInBtn.setText("Signing in…");
+            bg.execute(() -> {
+                try {
+                    Models.LoginResult lr = api.loginPassword(pwd);
+                    if (lr.mustChange) {
+                        ui.post(() -> {
+                            commitAutofill();
+                            pwEt.setText("");
+                            signedIn = true;
+                            restricted = true;
+                            currentTab = Tab.SETTINGS;
+                            rebuildShell();
+                            renderCurrent();
+                        });
+                    } else {
+                        Models.LanesState state = api.getLanes();
+                        ui.post(() -> {
+                            commitAutofill();
+                            pwEt.setText("");
+                            signedIn = true;
+                            restricted = false;
+                            lanesState = state;
+                            WidgetHelper.refreshAll(MainActivity.this);
+                            rebuildShell();
+                            if (pendingDeepLink != null) handlePendingDeepLink();
+                            else renderCurrent();
+                        });
+                    }
+                } catch (Exception ex) {
+                    ui.post(() -> {
+                        pwEt.setText("");
+                        errTv.setText(ex.getMessage() == null ? "Sign-in failed." : ex.getMessage());
+                        errTv.setVisibility(View.VISIBLE);
+                        signInBtn.setEnabled(true);
+                        signInBtn.setText("Sign In");
+                    });
+                }
+            });
+        };
+
+        signInBtn.setOnClickListener(v -> submit.run());
+        pwEt.setOnEditorActionListener((tv, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_DONE) {
+                submit.run();
+                return true;
+            }
+            return false;
+        });
+
+        outer.addView(card, clp);
+        sv.addView(outer);
+        rootFrame.addView(sv, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        applyShellInsets();
+    }
+
+    // ---- Android Autofill (1Password etc.) -----------------------------------
+
+    private void requestAutofillFor(View v) {
+        try {
+            AutofillManager afm = getSystemService(AutofillManager.class);
+            if (afm != null && afm.isEnabled()) afm.requestAutofill(v);
+        } catch (Exception ignored) {}
+    }
+
+    /** After a successful sign-in, let Android/1Password offer to save the credential. */
+    private void commitAutofill() {
+        try {
+            AutofillManager afm = getSystemService(AutofillManager.class);
+            if (afm != null && afm.isEnabled()) afm.commit();
+        } catch (Exception ignored) {}
+    }
+
+    // ---- Adaptive Shell (Nav Rail >= 600dp / Bottom Bar < 600dp) ------------
+
+    private void rebuildShell() {
+        rootFrame.removeAllViews();
+        boolean wide = isWide();
+
+        shellRoot = new LinearLayout(this);
+        shellRoot.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        shellRoot.setBackgroundColor(UiKit.BG);
+
+        navContainer = new LinearLayout(this);
+        navContainer.setBackgroundColor(UiKit.NAVY);
+        contentHost = new FrameLayout(this);
+        contentHost.setBackgroundColor(UiKit.BG);
+
+        if (wide) {
+            navContainer.setOrientation(LinearLayout.VERTICAL);
+            navContainer.setGravity(Gravity.CENTER_HORIZONTAL);
+            navContainer.setPadding(UiKit.dp(this, 6), UiKit.dp(this, 14), UiKit.dp(this, 6), UiKit.dp(this, 14));
+            shellRoot.addView(navContainer, new LinearLayout.LayoutParams(
+                    UiKit.dp(this, 80), ViewGroup.LayoutParams.MATCH_PARENT));
+            shellRoot.addView(contentHost, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        } else {
+            navContainer.setOrientation(LinearLayout.HORIZONTAL);
+            navContainer.setGravity(Gravity.CENTER_VERTICAL);
+            navContainer.setPadding(UiKit.dp(this, 6), UiKit.dp(this, 6), UiKit.dp(this, 6), UiKit.dp(this, 6));
+            shellRoot.addView(contentHost, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            shellRoot.addView(navContainer, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 66)));
+        }
+
+        buildNavItems(wide);
+        rootFrame.addView(shellRoot, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        applyShellInsets();
+    }
+
+    private void buildNavItems(boolean wide) {
+        navContainer.removeAllViews();
+        if (wide) {
+            ImageView mark = new ImageView(this);
+            mark.setImageResource(R.drawable.ic_apg_mark);
+            LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(UiKit.dp(this, 36), UiKit.dp(this, 36));
+            mlp.bottomMargin = UiKit.dp(this, 18);
+            navContainer.addView(mark, mlp);
+        }
+
+        int unreadTotal = lanesState != null ? lanesState.unreadTotal : store.getCachedUnreadTotal();
+        Tab[] tabs = {Tab.HOME, Tab.REPORTS, Tab.SEARCH, Tab.SETTINGS};
+        String[] labels = {"Home", "Reports", "Search", "Settings"};
+        int[] icons = {
+                R.drawable.ic_w_home,
+                R.drawable.ic_w_reports,
+                R.drawable.ic_nav_search,
+                R.drawable.ic_nav_settings
+        };
+
+        for (int i = 0; i < tabs.length; i++) {
+            final Tab t = tabs[i];
+            boolean sel = currentTab == t;
+            FrameLayout wrap = new FrameLayout(this);
+            LinearLayout btn = new LinearLayout(this);
+            btn.setOrientation(LinearLayout.VERTICAL);
+            btn.setGravity(Gravity.CENTER);
+            btn.setBackground(UiKit.rippleDark(
+                    this,
+                    sel ? UiKit.NAVY_CARD : Color.TRANSPARENT,
+                    sel ? UiKit.NAVY_STROKE : Color.TRANSPARENT,
+                    12));
+            btn.setPadding(UiKit.dp(this, 4), UiKit.dp(this, 7), UiKit.dp(this, 4), UiKit.dp(this, 7));
+
+            ImageView iv = new ImageView(this);
+            iv.setImageResource(icons[i]);
+            iv.setColorFilter(sel ? UiKit.LIME : UiKit.MUTED_LIGHT);
+            btn.addView(iv, new LinearLayout.LayoutParams(UiKit.dp(this, 22), UiKit.dp(this, 22)));
+
+            TextView tv = new TextView(this);
+            tv.setText(labels[i]);
+            tv.setTextColor(sel ? UiKit.LIME : UiKit.MUTED_LIGHT);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+            tv.setTypeface(sel ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            tv.setPadding(0, UiKit.dp(this, 3), 0, 0);
+            tv.setSingleLine(true);
+            btn.addView(tv);
+
+            wrap.addView(btn, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+            if (t == Tab.REPORTS && unreadTotal > 0) {
+                TextView badge = UiKit.unreadBadge(this, unreadTotal);
+                FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                blp.gravity = Gravity.TOP | Gravity.END;
+                blp.topMargin = UiKit.dp(this, 1);
+                blp.rightMargin = UiKit.dp(this, wide ? 2 : 10);
+                wrap.addView(badge, blp);
+            }
+
+            wrap.setOnClickListener(v -> {
+                if (restricted && t != Tab.SETTINGS) {
+                    toast("Change your initial password first.");
+                    return;
+                }
+                if (currentTab == t && t == Tab.REPORTS && activeLane != null) {
+                    activeLane = null;
+                    selectedRow = null;
+                    activeReportType = null;
+                }
+                currentTab = t;
+                buildNavItems(isWide());
+                renderCurrent();
+            });
+
+            if (wide) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 62));
+                lp.bottomMargin = UiKit.dp(this, 8);
+                navContainer.addView(wrap, lp);
+            } else {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+                navContainer.addView(wrap, lp);
+            }
+        }
+    }
+
+    private void refreshNavBadges() {
+        if (navContainer != null && signedIn) {
+            buildNavItems(isWide());
+        }
+    }
+
+    // ---- Router -------------------------------------------------------------
+
+    private void renderCurrent() {
+        if (contentHost == null) return;
+        contentHost.removeAllViews();
+        if (restricted) {
+            renderSettingsScreen();
+            return;
+        }
+        switch (currentTab) {
+            case HOME:
+                renderHomeScreen();
+                break;
+            case REPORTS:
+                if (activeLane == null) renderReportsHubScreen();
+                else renderReportDetailScreen(activeLane);
+                break;
+            case SEARCH:
+                renderSearchScreen();
+                break;
+            case SETTINGS:
+                renderSettingsScreen();
+                break;
+        }
+    }
+
+    // ---- HOME HUB SCREEN ----------------------------------------------------
+
+    private void renderHomeScreen() {
+        boolean wide = isWide();
+        ScrollView sv = new ScrollView(this);
+        sv.setFillViewport(true);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        int p = UiKit.dp(this, wide ? 20 : 14);
+        body.setPadding(p, p, p, p);
+
+        int unreadTotal = lanesState != null ? lanesState.unreadTotal : store.getCachedUnreadTotal();
+
+        // Sleek Navy Header Banner
+        LinearLayout hero = UiKit.darkHeroCard(this, wide ? 20 : 16);
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        ImageView mark = new ImageView(this);
+        mark.setImageResource(R.drawable.ic_apg_mark);
+        topRow.addView(mark, new LinearLayout.LayoutParams(UiKit.dp(this, 36), UiKit.dp(this, 36)));
+
+        LinearLayout titleCol = new LinearLayout(this);
+        titleCol.setOrientation(LinearLayout.VERTICAL);
+        titleCol.setPadding(UiKit.dp(this, 12), 0, 0, 0);
+        TextView appName = new TextView(this);
+        appName.setText("App Playground");
+        appName.setTextColor(Color.WHITE);
+        appName.setTextSize(TypedValue.COMPLEX_UNIT_SP, wide ? 22 : 19);
+        appName.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        TextView dateSub = new TextView(this);
+        String today = lanesState != null && Models.isNonEmpty(lanesState.today)
+                ? Models.fmtDay(lanesState.today) : "Connected";
+        dateSub.setText(today + " · appplayground.space");
+        dateSub.setTextColor(UiKit.MUTED_LIGHT);
+        dateSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        titleCol.addView(appName);
+        titleCol.addView(dateSub);
+        topRow.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (unreadTotal > 0) {
+            TextView pill = UiKit.unreadBadge(this, unreadTotal);
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            plp.rightMargin = UiKit.dp(this, 8);
+            topRow.addView(pill, plp);
+        }
+
+        ImageView ref = new ImageView(this);
+        ref.setImageResource(R.drawable.ic_refresh);
+        ref.setColorFilter(UiKit.LIME);
+        int rp = UiKit.dp(this, 8);
+        ref.setPadding(rp, rp, rp, rp);
+        ref.setBackground(UiKit.rippleDark(this, UiKit.NAVY_CARD, UiKit.NAVY_STROKE, 12));
+        ref.setOnClickListener(v -> refreshLanesNow());
+        topRow.addView(ref, new LinearLayout.LayoutParams(UiKit.dp(this, 38), UiKit.dp(this, 38)));
+        hero.addView(topRow);
+        body.addView(hero, UiKit.matchWrap(0));
+
+        // Apps Section
+        UiKit.addGap(this, body, 16);
+        body.addView(UiKit.eyebrow(this, "APPS & WORKSPACE", UiKit.MUTED));
+        UiKit.addGap(this, body, 8);
+
+        List<View> appCards = new ArrayList<>();
+        appCards.add(buildHomeAppCard("Reports", "All 8 live report lanes",
+                R.drawable.ic_w_reports, 1, unreadTotal, () -> {
+                    currentTab = Tab.REPORTS;
+                    activeLane = null;
+                    buildNavItems(isWide());
+                    renderCurrent();
+                }));
+
+        List<Models.AppTile> apps = lanesState != null ? lanesState.apps : defaultApps();
+        for (int i = 0; i < apps.size(); i++) {
+            final Models.AppTile tile = apps.get(i);
+            int iconRes = "rcalc".equals(tile.ssoSlug) ? R.drawable.ic_w_calc
+                    : "options".equals(tile.ssoSlug) ? R.drawable.ic_w_options
+                    : tile.url.contains("delivery") ? R.drawable.ic_w_delivery
+                    : R.drawable.ic_w_home;
+            String sub = tile.ssoSlug != null ? "One-tap SSO sign-in" : tile.url.replace("https://", "");
+            int tone = i == 0 ? 0 : i == 1 ? 3 : 2;
+            appCards.add(buildHomeAppCard(tile.label, sub, iconRes, tone, 0, () -> launchExternalApp(tile)));
+        }
+
+        ReportRenderers.addKpiGrid(this, body, appCards, wide ? 2 : 1, 10);
+
+        // Quick unread lanes strip (when any lane has unread reports)
+        if (unreadTotal > 0 && lanesState != null) {
+            UiKit.addGap(this, body, 18);
+            body.addView(UiKit.eyebrow(this, "NEW UPDATES", UiKit.BADGE_RED));
+            UiKit.addGap(this, body, 8);
+            LinearLayout strip = UiKit.card(this, 12);
+            ViewGroup flow = UiKit.flowRow(this, 8, 8);
+            for (String laneId : orderedLanes()) {
+                int u = lanesState.unreadOf(laneId);
+                if (u <= 0) continue;
+                Button b = new Button(this);
+                b.setAllCaps(false);
+                b.setText(Models.laneTitle(laneId) + "  (" + Models.badgeText(u) + ")");
+                b.setTextColor(UiKit.BAD_FG);
+                b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                b.setTypeface(Typeface.DEFAULT_BOLD);
+                b.setBackground(UiKit.roundRect(UiKit.BAD_BG, 0xFFFDA4AF, UiKit.dp(this, 1), UiKit.dp(this, 14)));
+                b.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 6), UiKit.dp(this, 12), UiKit.dp(this, 6));
+                b.setOnClickListener(v -> openLane(laneId));
+                flow.addView(b);
+            }
+            strip.addView(flow);
+            body.addView(strip, UiKit.matchWrap(0));
+        }
+
+        sv.addView(body);
+        contentHost.addView(sv, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private View buildHomeAppCard(String title, String subtitle, int iconRes, int tone, int unread, Runnable onClick) {
+        FrameLayout frame = new FrameLayout(this);
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setBackground(UiKit.rippleCard(this, UiKit.CARD, UiKit.BORDER, 16));
+        int p = UiKit.dp(this, 16);
+        card.setPadding(p, p, p, p);
+
+        card.addView(UiKit.iconBadge(this, iconRes, tone, 48));
+
+        LinearLayout textCol = new LinearLayout(this);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+        textCol.setPadding(UiKit.dp(this, 14), 0, UiKit.dp(this, 10), 0);
+        TextView t = UiKit.h2(this, title);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        TextView s = UiKit.muted(this, subtitle);
+        textCol.addView(t);
+        textCol.addView(s);
+        card.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView arrow = new TextView(this);
+        arrow.setText("→");
+        arrow.setTextColor(UiKit.GREEN);
+        arrow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+        arrow.setTypeface(Typeface.DEFAULT_BOLD);
+        card.addView(arrow);
+
+        frame.addView(card, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        if (unread > 0) {
+            TextView badge = UiKit.unreadBadge(this, unread);
+            FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            blp.gravity = Gravity.TOP | Gravity.END;
+            blp.topMargin = UiKit.dp(this, 8);
+            blp.rightMargin = UiKit.dp(this, 8);
+            frame.addView(badge, blp);
+        }
+        frame.setOnClickListener(v -> onClick.run());
+        return frame;
+    }
+
+    // ---- REPORTS HUB SCREEN (Z Fold 8 Ultra NO-SCROLL Unfolded Fit!) --------
+
+    private void renderReportsHubScreen() {
+        boolean wide = isWide();
+        boolean land = isLandscape();
+        List<String> lanes = orderedLanes();
+        if (lanes.size() > 8) lanes = lanes.subList(0, 8);
+
+        LinearLayout wrapper = new LinearLayout(this);
+        wrapper.setOrientation(LinearLayout.VERTICAL);
+        int p = UiKit.dp(this, wide ? 14 : 12);
+        wrapper.setPadding(p, p, p, p);
+
+        // Compact crisp header
+        LinearLayout hdr = new LinearLayout(this);
+        hdr.setOrientation(LinearLayout.HORIZONTAL);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout hLeft = new LinearLayout(this);
+        hLeft.setOrientation(LinearLayout.VERTICAL);
+        TextView title = new TextView(this);
+        title.setText("Reports");
+        title.setTextColor(UiKit.TEXT);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, wide ? 22 : 20);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        int unreadTotal = lanesState != null ? lanesState.unreadTotal : store.getCachedUnreadTotal();
+        TextView sub = UiKit.muted(this, lanes.size() + " live lanes"
+                + (unreadTotal > 0 ? " · " + unreadTotal + " unread" : " · all caught up"));
+        hLeft.addView(title);
+        hLeft.addView(sub);
+        hdr.addView(hLeft, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button ref = UiKit.outlineButton(this, "Refresh");
+        ref.setOnClickListener(v -> refreshLanesNow());
+        hdr.addView(ref);
+        wrapper.addView(hdr, UiKit.matchWrap(0));
+
+        UiKit.addGap(this, wrapper, wide ? 10 : 12);
+
+        if (wide) {
+            // EQUAL-WEIGHT NO-SCROLL GRID: 4x2 (landscape) or 2x4 (portrait unfolded)
+            // Every single one of the 8 report tiles fits on ONE screen with zero scrolling!
+            int cols = land ? 4 : 2;
+            int rows = (int) Math.ceil(lanes.size() / (double) cols);
+            int gap = UiKit.dp(this, 10);
+
+            LinearLayout grid = new LinearLayout(this);
+            grid.setOrientation(LinearLayout.VERTICAL);
+            for (int r = 0; r < rows; r++) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                for (int c = 0; c < cols; c++) {
+                    int idx = r * cols + c;
+                    LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                            0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+                    if (c > 0) clp.leftMargin = gap;
+                    if (idx < lanes.size()) {
+                        row.addView(buildReportTile(lanes.get(idx), true), clp);
+                    } else {
+                        row.addView(new View(this), clp);
+                    }
+                }
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+                if (r > 0) rlp.topMargin = gap;
+                grid.addView(row, rlp);
+            }
+            wrapper.addView(grid, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            contentHost.addView(wrapper, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        } else {
+            // Cover screen (<600dp): smooth scrollable 2-column grid
+            ScrollView sv = new ScrollView(this);
+            sv.setFillViewport(true);
+            LinearLayout grid = new LinearLayout(this);
+            grid.setOrientation(LinearLayout.VERTICAL);
+            int gap = UiKit.dp(this, 10);
+            for (int i = 0; i < lanes.size(); i += 2) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                for (int c = 0; c < 2; c++) {
+                    LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                            0, UiKit.dp(this, 128), 1f);
+                    if (c > 0) clp.leftMargin = gap;
+                    if (i + c < lanes.size()) row.addView(buildReportTile(lanes.get(i + c), false), clp);
+                    else row.addView(new View(this), clp);
+                }
+                LinearLayout.LayoutParams rlp = UiKit.matchWrap(i == 0 ? 0 : gap);
+                grid.addView(row, rlp);
+            }
+            sv.addView(grid);
+            wrapper.addView(sv, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            contentHost.addView(wrapper, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+    }
+
+    private View buildReportTile(final String laneId, boolean expand) {
+        int unread = lanesState != null ? lanesState.unreadOf(laneId)
+                : (store.getCachedUnread().containsKey(laneId) ? store.getCachedUnread().get(laneId) : 0);
+
+        FrameLayout frame = new FrameLayout(this);
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setBackground(UiKit.rippleCard(this, UiKit.CARD, unread > 0 ? 0xFFFDA4AF : UiKit.BORDER, 16));
+        int p = UiKit.dp(this, expand ? 14 : 12);
+        card.setPadding(p, p, p, p);
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.addView(UiKit.iconBadge(this, UiKit.laneIconRes(laneId), UiKit.laneTone(laneId), expand ? 44 : 38));
+        top.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+        TextView arrow = new TextView(this);
+        arrow.setText("→");
+        arrow.setTextColor(UiKit.GREEN);
+        arrow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        arrow.setTypeface(Typeface.DEFAULT_BOLD);
+        top.addView(arrow);
+        card.addView(top);
+
+        if (expand) {
+            card.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1f));
+        } else {
+            UiKit.addGap(this, card, 10);
+        }
+
+        TextView title = new TextView(this);
+        title.setText(Models.laneTitle(laneId));
+        title.setTextColor(UiKit.TEXT);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, expand ? 16.5f : 14.5f);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        title.setSingleLine(true);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        card.addView(title);
+
+        TextView sub = UiKit.muted(this, Models.laneSubtitle(laneId));
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, expand ? 12 : 11);
+        sub.setSingleLine(true);
+        sub.setEllipsize(TextUtils.TruncateAt.END);
+        sub.setPadding(0, UiKit.dp(this, 2), 0, 0);
+        card.addView(sub);
+
+        frame.addView(card, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        if (unread > 0) {
+            TextView badge = UiKit.unreadBadge(this, unread);
+            FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            blp.gravity = Gravity.TOP | Gravity.END;
+            blp.topMargin = UiKit.dp(this, 8);
+            blp.rightMargin = UiKit.dp(this, 8);
+            frame.addView(badge, blp);
+        }
+
+        frame.setOnClickListener(v -> openLane(laneId));
+        return frame;
+    }
+
+    // ---- REPORT DETAIL SCREEN (ALL 8 LANES) ---------------------------------
+
+    private void openLane(String laneId) {
+        currentTab = Tab.REPORTS;
+        activeLane = laneId;
+        selectedRow = null;
+        activeReportType = null;
+        activeReturnFilter = "All";
+        buildNavItems(isWide());
+        renderReportDetailScreen(laneId);
+        fetchLane(laneId, false);
+    }
+
+    private void fetchLane(final String laneId, final boolean showToast) {
+        bg.execute(() -> {
+            try {
+                ApiClient.LanePayload payload = api.getLaneReports(laneId);
+                ui.post(() -> {
+                    laneReports.put(laneId, payload.reports);
+                    laneToday.put(laneId, payload.today);
+                    if (laneId.equals(activeLane) && currentTab == Tab.REPORTS) {
+                        if (selectedRow == null) {
+                            selectedRow = pickInitialRow(laneId, payload.reports);
+                        } else {
+                            // Keep currently selected key if still present
+                            Models.ReportRow match = null;
+                            for (Models.ReportRow r : payload.reports) {
+                                if (r.key.equals(selectedRow.key)) { match = r; break; }
+                            }
+                            selectedRow = match != null ? match : pickInitialRow(laneId, payload.reports);
+                        }
+                        renderReportDetailScreen(laneId);
+                        markCurrentReadIfNeeded(laneId, selectedRow);
+                        if (showToast) toast("Updated " + Models.laneTitle(laneId));
+                    }
+                });
+            } catch (ApiClient.ApiException e) {
+                if (e.status == 401) ui.post(this::forceSignOutLocal);
+                else ui.post(() -> toast(e.getMessage()));
+            } catch (Exception e) {
+                ui.post(() -> toast("Could not load " + Models.laneTitle(laneId)));
+            }
+        });
+    }
+
+    private void markCurrentReadIfNeeded(final String laneId, final Models.ReportRow row) {
+        if (row == null || !row.isDaily() || !row.unread) return;
+        bg.execute(() -> {
+            try {
+                Models.UnreadUpdate u = api.markRead(laneId, row.key, row.revision);
+                ui.post(() -> {
+                    if (lanesState != null) {
+                        lanesState = new Models.LanesState(
+                                lanesState.today, lanesState.lanes, lanesState.apps, u.unread, u.unreadTotal);
+                    }
+                    WidgetHelper.refreshAll(MainActivity.this);
+                    refreshNavBadges();
+                });
+            } catch (Exception ignored) {}
+        });
+    }
+
+    private void renderReportDetailScreen(final String laneId) {
+        contentHost.removeAllViews();
+        boolean wide = isWide();
+
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+
+        // Clean top bar
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setBackgroundColor(UiKit.CARD);
+        topBar.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 8), UiKit.dp(this, 12), UiKit.dp(this, 8));
+
+        ImageView back = new ImageView(this);
+        back.setImageResource(R.drawable.ic_back);
+        int bp = UiKit.dp(this, 8);
+        back.setPadding(bp, bp, bp, bp);
+        back.setBackground(UiKit.rippleCard(this, Color.TRANSPARENT, Color.TRANSPARENT, 20));
+        back.setOnClickListener(v -> {
+            activeLane = null;
+            selectedRow = null;
+            activeReportType = null;
+            renderCurrent();
+        });
+        topBar.addView(back, new LinearLayout.LayoutParams(UiKit.dp(this, 40), UiKit.dp(this, 40)));
+
+        topBar.addView(UiKit.iconBadge(this, UiKit.laneIconRes(laneId), UiKit.laneTone(laneId), 32));
+
+        LinearLayout tCol = new LinearLayout(this);
+        tCol.setOrientation(LinearLayout.VERTICAL);
+        tCol.setPadding(UiKit.dp(this, 10), 0, 0, 0);
+        TextView t = UiKit.h2(this, Models.laneTitle(laneId));
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        String stamp = selectedRow != null ? Models.updatedLabel(selectedRow) : "Loading…";
+        TextView s = UiKit.muted(this, stamp);
+        s.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        s.setSingleLine(true);
+        tCol.addView(t);
+        tCol.addView(s);
+        topBar.addView(tCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button refBtn = UiKit.outlineButton(this, "Refresh");
+        refBtn.setOnClickListener(v -> fetchLane(laneId, true));
+        topBar.addView(refBtn);
+
+        page.addView(topBar, UiKit.matchWrap(0));
+        View divider = new View(this);
+        divider.setBackgroundColor(UiKit.BORDER);
+        page.addView(divider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 1)));
+
+        List<Models.ReportRow> rows = laneReports.get(laneId);
+        if (rows == null) {
+            LinearLayout loading = new LinearLayout(this);
+            loading.setGravity(Gravity.CENTER);
+            loading.setOrientation(LinearLayout.VERTICAL);
+            ProgressBar pb = new ProgressBar(this);
+            pb.getIndeterminateDrawable().setColorFilter(UiKit.NAVY, android.graphics.PorterDuff.Mode.SRC_IN);
+            loading.addView(pb);
+            TextView lt = UiKit.muted(this, "Loading " + Models.laneTitle(laneId) + "…");
+            lt.setPadding(0, UiKit.dp(this, 10), 0, 0);
+            loading.addView(lt);
+            page.addView(loading, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            contentHost.addView(page, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            return;
+        }
+
+        if (rows.isEmpty()) {
+            LinearLayout empty = new LinearLayout(this);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(UiKit.dp(this, 24), UiKit.dp(this, 24), UiKit.dp(this, 24), UiKit.dp(this, 24));
+            empty.addView(UiKit.muted(this, "No reports yet in " + Models.laneTitle(laneId) + "."));
+            page.addView(empty, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            contentHost.addView(page, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            return;
+        }
+
+        if (selectedRow == null) selectedRow = pickInitialRow(laneId, rows);
+
+        // Controls bar: StockBot archive Spinner OR multi-type selector chips OR Return Track filters
+        int pad = UiKit.dp(this, wide ? 16 : 12);
+        LinearLayout ctrlWrap = new LinearLayout(this);
+        ctrlWrap.setOrientation(LinearLayout.VERTICAL);
+        ctrlWrap.setPadding(pad, UiKit.dp(this, 10), pad, 0);
+
+        if ("stock".equals(laneId) && rows.size() > 1) {
+            List<String> labels = new ArrayList<>();
+            int selIdx = 0;
+            for (int i = 0; i < rows.size(); i++) {
+                Models.ReportRow r = rows.get(i);
+                String lbl = r.displayDate() + " · " + Models.humanLabel(r.reportType)
+                        + (r.unread ? "  ●" : "");
+                labels.add(lbl);
+                if (selectedRow != null && r.key.equals(selectedRow.key)) selIdx = i;
+            }
+            Spinner sp = new Spinner(this);
+            sp.setBackground(UiKit.roundRect(UiKit.CARD, UiKit.BORDER, UiKit.dp(this, 1), UiKit.dp(this, 12)));
+            sp.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 4), UiKit.dp(this, 10), UiKit.dp(this, 4));
+            ArrayAdapter<String> ad = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, labels);
+            ad.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+            sp.setAdapter(ad);
+            final int initIdx = selIdx;
+            sp.setSelection(selIdx, false);
+            sp.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+                private boolean first = true;
+                @Override
+                public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                    if (first) { first = false; if (pos == initIdx) return; }
+                    selectedRow = rows.get(pos);
+                    renderReportDetailScreen(laneId);
+                    markCurrentReadIfNeeded(laneId, selectedRow);
+                }
+                @Override public void onNothingSelected(AdapterView<?> parent) {}
+            });
+            ctrlWrap.addView(sp, UiKit.matchWrap(0));
+            page.addView(ctrlWrap);
+        } else {
+            Set<String> types = new LinkedHashSet<>();
+            for (Models.ReportRow r : rows) if (Models.isNonEmpty(r.reportType)) types.add(r.reportType);
+            if (types.size() > 1) {
+                ViewGroup chips = UiKit.flowRow(this, 6, 5);
+                for (final String tp : types) {
+                    boolean active = selectedRow != null && tp.equals(selectedRow.reportType);
+                    Button b = smallFilterChip(Models.humanLabel(tp), active);
+                    b.setOnClickListener(v -> {
+                        activeReportType = tp;
+                        for (Models.ReportRow r : rows) {
+                            if (tp.equals(r.reportType)) { selectedRow = r; break; }
+                        }
+                        renderReportDetailScreen(laneId);
+                        markCurrentReadIfNeeded(laneId, selectedRow);
+                    });
+                    chips.addView(b);
+                }
+                ctrlWrap.addView(chips);
+                page.addView(ctrlWrap);
+            } else if ("returns".equals(laneId)) {
+                ViewGroup chips = UiKit.flowRow(this, 6, 5);
+                for (final String rf : new String[]{"All", "Open", "In transit", "Awaiting refund", "Refunded"}) {
+                    Button b = smallFilterChip(rf, rf.equals(activeReturnFilter));
+                    b.setOnClickListener(v -> {
+                        activeReturnFilter = rf;
+                        renderReportDetailScreen(laneId);
+                    });
+                    chips.addView(b);
+                }
+                ctrlWrap.addView(chips);
+                page.addView(ctrlWrap);
+            }
+        }
+
+        // Special virtualized ListView screen for Credit Card Max (2,790+ offers!)
+        if ("cards".equals(laneId)) {
+            View cardsView = ReportRenderers.buildCardsScreen(this, selectedRow);
+            cardsView.setPadding(pad, UiKit.dp(this, 10), pad, 0);
+            page.addView(cardsView, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            contentHost.addView(page, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            return;
+        }
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(pad, UiKit.dp(this, 10), pad, UiKit.dp(this, 24));
+
+        // Optional rollup metrics banner
+        if (selectedRow.metrics != null && selectedRow.metrics.length() > 0) {
+            LinearLayout mCard = UiKit.card(this, 14);
+            mCard.addView(UiKit.eyebrow(this, "ROLLUP SUMMARY", UiKit.GREEN));
+            mCard.addView(UiKit.h2(this, selectedRow.displayDate() + " · " + selectedRow.count + " reports"));
+            UiKit.addGap(this, mCard, 8);
+            GenericRenderer.renderInto(this, mCard, "metrics", selectedRow.metrics, 0);
+            if (selectedRow.flags != null && selectedRow.flags.length() > 0) {
+                UiKit.addGap(this, mCard, 8);
+                mCard.addView(UiKit.eyebrow(this, "KEY FLAGS", UiKit.MUTED));
+                GenericRenderer.renderInto(this, mCard, "flags", selectedRow.flags, 0);
+            }
+            body.addView(mCard, UiKit.matchWrap(0));
+            UiKit.addGap(this, body, 12);
+        }
+
+        String today = laneToday.containsKey(laneId) ? laneToday.get(laneId)
+                : (lanesState != null ? lanesState.today : "");
+        boolean isLatest = !rows.isEmpty() && selectedRow.key.equals(rows.get(0).key);
+
+        switch (laneId) {
+            case "stock":
+                ReportRenderers.renderStock(this, body, selectedRow, wide);
+                break;
+            case "returns":
+                ReportRenderers.renderReturns(this, body, selectedRow, isLatest, today, wide, activeReturnFilter,
+                        new ReportRenderers.ReturnActions() {
+                            @Override public void onDownloadFridayPdf() { downloadFridayPdf(); }
+                            @Override public void onSaveReturn(String date, int revision, String id,
+                                                               String requested, String sent, String received,
+                                                               String hitQuicken, String notes, Dialog dlg, Button saveBtn) {
+                                saveBtn.setEnabled(false);
+                                saveBtn.setText("Saving…");
+                                bg.execute(() -> {
+                                    try {
+                                        api.editReturn(date, revision, id, requested, sent, received, hitQuicken, notes);
+                                        ui.post(() -> {
+                                            dlg.dismiss();
+                                            toast("Timeline saved");
+                                            fetchLane("returns", false);
+                                        });
+                                    } catch (Exception ex) {
+                                        ui.post(() -> {
+                                            saveBtn.setEnabled(true);
+                                            saveBtn.setText("Save timeline");
+                                            toast(ex.getMessage() == null ? "Could not save timeline." : ex.getMessage());
+                                        });
+                                    }
+                                });
+                            }
+                        });
+                break;
+            case "health":
+                ReportRenderers.renderHealth(this, body, selectedRow, wide);
+                break;
+            case "claims":
+                ReportRenderers.renderClaims(this, body, selectedRow, wide);
+                break;
+            case "usage":
+                ReportRenderers.renderUsage(this, body, selectedRow, wide);
+                break;
+            default:
+                ReportRenderers.renderGenericCard(this, body,
+                        Models.humanLabel(selectedRow.reportType), selectedRow.data);
+                break;
+        }
+
+        sv.addView(body);
+        page.addView(sv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        contentHost.addView(page, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private Models.ReportRow pickInitialRow(String laneId, List<Models.ReportRow> rows) {
+        if (rows == null || rows.isEmpty()) return null;
+        if (activeReportType != null) {
+            for (Models.ReportRow r : rows) {
+                if (activeReportType.equals(r.reportType)) return r;
+            }
+        }
+        return rows.get(0);
+    }
+
+    private Button smallFilterChip(String text, boolean active) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        b.setTextColor(active ? Color.WHITE : UiKit.NAVY);
+        b.setBackground(UiKit.roundRect(
+                active ? UiKit.NAVY : UiKit.CARD,
+                active ? UiKit.NAVY : UiKit.BORDER,
+                UiKit.dp(this, 1), UiKit.dp(this, 14)));
+        b.setPadding(UiKit.dp(this, 11), UiKit.dp(this, 4), UiKit.dp(this, 11), UiKit.dp(this, 4));
+        b.setMinHeight(UiKit.dp(this, 32));
+        b.setMinimumHeight(UiKit.dp(this, 32));
+        return b;
+    }
+
+    // ---- GLOBAL SEARCH SCREEN -----------------------------------------------
+
+    private void renderSearchScreen() {
+        boolean wide = isWide();
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        int p = UiKit.dp(this, wide ? 20 : 14);
+        page.setPadding(p, p, p, p);
+
+        TextView title = new TextView(this);
+        title.setText("Search");
+        title.setTextColor(UiKit.TEXT);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        page.addView(title);
+        page.addView(UiKit.muted(this, "Instant search across all 8 App Playground report lanes."));
+
+        EditText box = UiKit.input(this, "Search tickers, returns, cards, labs, claims…");
+        box.setSingleLine(true);
+        if (!searchQuery.isEmpty()) box.setText(searchQuery);
+        page.addView(box, UiKit.matchWrap(UiKit.dp(this, 10)));
+
+        final ScrollView sv = new ScrollView(this);
+        final LinearLayout results = new LinearLayout(this);
+        results.setOrientation(LinearLayout.VERTICAL);
+        results.setPadding(0, UiKit.dp(this, 10), 0, UiKit.dp(this, 24));
+        sv.addView(results);
+        page.addView(sv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        final Runnable paint = () -> {
+            results.removeAllViews();
+            String q = searchQuery.trim();
+            if (q.isEmpty()) {
+                results.addView(UiKit.muted(this, "Type a keyword to search across loaded reports."));
+                return;
+            }
+            if (laneReports.size() < orderedLanes().size() && searchLoading) {
+                results.addView(UiKit.muted(this, "Loading all 8 lanes… (" + laneReports.size() + "/" + orderedLanes().size() + ")"));
+            }
+            int hits = 0;
+            for (final String l : orderedLanes()) {
+                if (Models.matchesSearch(q, Models.laneTitle(l), l)) {
+                    results.addView(searchHitCard(Models.laneTitle(l), "Open lane", l, null),
+                            UiKit.matchWrap(hits == 0 ? 0 : UiKit.dp(this, 7)));
+                    hits++;
+                }
+                List<Models.ReportRow> rows = laneReports.get(l);
+                if (rows == null) continue;
+                for (final Models.ReportRow r : rows) {
+                    if (hits >= 80) break;
+                    if (Models.matchesSearch(q, Models.laneTitle(l), r.reportType, r.date, r.data)) {
+                        results.addView(searchHitCard(
+                                Models.laneTitle(l) + " · " + Models.humanLabel(r.reportType),
+                                r.displayDate(), l, r),
+                                UiKit.matchWrap(hits == 0 ? 0 : UiKit.dp(this, 7)));
+                        hits++;
+                    }
+                }
+            }
+            if (hits == 0 && !searchLoading) {
+                results.addView(UiKit.muted(this, "No matching reports found for \"" + q + "\"."));
+            }
+        };
+
+        box.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                searchQuery = s.toString();
+                if (!searchQuery.trim().isEmpty() && laneReports.size() < orderedLanes().size() && !searchLoading) {
+                    searchLoading = true;
+                    bg.execute(() -> {
+                        for (String l : orderedLanes()) {
+                            if (laneReports.containsKey(l)) continue;
+                            try {
+                                ApiClient.LanePayload pl = api.getLaneReports(l);
+                                ui.post(() -> {
+                                    laneReports.put(l, pl.reports);
+                                    laneToday.put(l, pl.today);
+                                    if (currentTab == Tab.SEARCH) paint.run();
+                                });
+                            } catch (Exception ignored) {}
+                        }
+                        ui.post(() -> { searchLoading = false; if (currentTab == Tab.SEARCH) paint.run(); });
+                    });
+                }
+                paint.run();
+            }
+        });
+
+        paint.run();
+        contentHost.addView(page, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private View searchHitCard(String title, String rightLabel, final String laneId, final Models.ReportRow row) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.HORIZONTAL);
+        c.setGravity(Gravity.CENTER_VERTICAL);
+        c.setBackground(UiKit.rippleCard(this, UiKit.CARD, UiKit.BORDER, 12));
+        int p = UiKit.dp(this, 13);
+        c.setPadding(p, p, p, p);
+        c.addView(UiKit.iconBadge(this, UiKit.laneIconRes(laneId), UiKit.laneTone(laneId), 34));
+        TextView t = UiKit.h2(this, title);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        t.setPadding(UiKit.dp(this, 10), 0, UiKit.dp(this, 8), 0);
+        c.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        c.addView(UiKit.muted(this, rightLabel));
+        c.setOnClickListener(v -> {
+            currentTab = Tab.REPORTS;
+            activeLane = laneId;
+            selectedRow = row;
+            activeReportType = row != null ? row.reportType : null;
+            buildNavItems(isWide());
+            renderReportDetailScreen(laneId);
+            if (!laneReports.containsKey(laneId)) fetchLane(laneId, false);
+            else markCurrentReadIfNeeded(laneId, row);
+        });
+        return c;
+    }
+
+    // ---- SETTINGS SCREEN ----------------------------------------------------
+
+    private void renderSettingsScreen() {
+        boolean wide = isWide();
+        ScrollView sv = new ScrollView(this);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        int p = UiKit.dp(this, wide ? 20 : 14);
+        body.setPadding(p, p, p, p);
+
+        TextView title = new TextView(this);
+        title.setText("Settings");
+        title.setTextColor(UiKit.TEXT);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        body.addView(title);
+        body.addView(UiKit.muted(this, "App Playground v" + installedVersion() + " Native · Direct HTTPS REST"));
+
+        if (restricted) {
+            LinearLayout banner = UiKit.darkHeroCard(this, 14);
+            banner.addView(UiKit.eyebrow(this, "ACTION REQUIRED", UiKit.LIME));
+            TextView msg = new TextView(this);
+            msg.setText("Change your initial password to unlock your reports.");
+            msg.setTextColor(Color.WHITE);
+            msg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            banner.addView(msg);
+            body.addView(banner, UiKit.matchWrap(UiKit.dp(this, 12)));
+        }
+
+        // Connection status card
+        LinearLayout statusCard = UiKit.card(this, 14);
+        statusCard.addView(UiKit.h2(this, "Connection"));
+        UiKit.addGap(this, statusCard, 6);
+        statusCard.addView(GenericRenderer.kvRow(this, "Server", "url", Models.ORIGIN));
+        statusCard.addView(GenericRenderer.kvRow(this, "Session", "session", "Active (Keystore AES-256-GCM)"),
+                UiKit.matchWrap(UiKit.dp(this, 4)));
+        statusCard.addView(GenericRenderer.kvRow(this, "Engine", "engine", "100% Native Android (no WebView)"),
+                UiKit.matchWrap(UiKit.dp(this, 4)));
+        if (settingsInfo != null) {
+            statusCard.addView(GenericRenderer.kvRow(this, "Passkey", "passkey",
+                    settingsInfo.passkeyEnrolled ? "Enrolled" : "Not enrolled"),
+                    UiKit.matchWrap(UiKit.dp(this, 4)));
+        }
+        UiKit.addGap(this, statusCard, 12);
+        LinearLayout actRow = UiKit.gridRow(this, 8);
+        Button refWidgets = UiKit.outlineButton(this, "Refresh Widgets");
+        refWidgets.setOnClickListener(v -> {
+            WidgetHelper.refreshAll(this);
+            refreshLanesNow();
+            toast("Widgets refreshed");
+        });
+        actRow.addView(refWidgets, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button signOut = UiKit.primaryButton(this, "Sign Out / Lock");
+        signOut.setOnClickListener(v -> bg.execute(() -> {
+            api.lock();
+            ui.post(this::forceSignOutLocal);
+        }));
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        slp.leftMargin = UiKit.dp(this, 8);
+        actRow.addView(signOut, slp);
+        statusCard.addView(actRow);
+        body.addView(statusCard, UiKit.matchWrap(UiKit.dp(this, 12)));
+
+        // App Updates card (GitHub Releases)
+        body.addView(buildUpdatesCard(), UiKit.matchWrap(UiKit.dp(this, 12)));
+
+        // Change password card
+        LinearLayout pwCard = UiKit.card(this, 14);
+        pwCard.addView(UiKit.h2(this, "Change password"));
+        pwCard.addView(UiKit.muted(this, "Changing your password signs out every other session."));
+        UiKit.addGap(this, pwCard, 8);
+        final EditText curEt = UiKit.input(this, "Current password");
+        curEt.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        final EditText newEt = UiKit.input(this, "New password");
+        newEt.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        final EditText cfmEt = UiKit.input(this, "Confirm new password");
+        cfmEt.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        pwCard.addView(curEt, UiKit.matchWrap(0));
+        pwCard.addView(newEt, UiKit.matchWrap(UiKit.dp(this, 8)));
+        pwCard.addView(cfmEt, UiKit.matchWrap(UiKit.dp(this, 8)));
+
+        final TextView note = new TextView(this);
+        note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        note.setPadding(0, UiKit.dp(this, 6), 0, 0);
+        pwCard.addView(note);
+
+        final Button chgBtn = UiKit.limeButton(this, "Update Password");
+        chgBtn.setOnClickListener(v -> {
+            String c = curEt.getText().toString();
+            String n = newEt.getText().toString();
+            String cf = cfmEt.getText().toString();
+            if (c.isEmpty() || n.isEmpty() || !n.equals(cf)) {
+                note.setTextColor(UiKit.BAD_FG);
+                note.setText("Enter current password and matching new passwords.");
+                return;
+            }
+            chgBtn.setEnabled(false);
+            bg.execute(() -> {
+                try {
+                    api.changePassword(c, n, cf);
+                    if (restricted) {
+                        Models.LanesState s = api.getLanes();
+                        ui.post(() -> {
+                            restricted = false;
+                            lanesState = s;
+                            currentTab = Tab.HOME;
+                            buildNavItems(isWide());
+                            renderCurrent();
+                            toast("Password updated!");
+                        });
+                    } else {
+                        ui.post(() -> {
+                            curEt.setText(""); newEt.setText(""); cfmEt.setText("");
+                            note.setTextColor(UiKit.GOOD_FG);
+                            note.setText("Password changed. Other sessions were signed out.");
+                            chgBtn.setEnabled(true);
+                        });
+                    }
+                } catch (Exception ex) {
+                    ui.post(() -> {
+                        note.setTextColor(UiKit.BAD_FG);
+                        note.setText(ex.getMessage());
+                        chgBtn.setEnabled(true);
+                    });
+                }
+            });
+        });
+        pwCard.addView(chgBtn, UiKit.matchWrap(UiKit.dp(this, 8)));
+        body.addView(pwCard, UiKit.matchWrap(UiKit.dp(this, 12)));
+
+        sv.addView(body);
+        contentHost.addView(sv, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        if (settingsInfo == null) {
+            bg.execute(() -> {
+                try {
+                    Models.SettingsInfo info = api.getSettings();
+                    ui.post(() -> {
+                        settingsInfo = info;
+                        if (currentTab == Tab.SETTINGS) renderSettingsScreen();
+                    });
+                } catch (ApiClient.ApiException e) {
+                    if (e.status == 401) ui.post(this::forceSignOutLocal);
+                } catch (Exception ignored) {}
+            });
+        }
+    }
+
+    // ---- App Updates (GitHub Releases) ---------------------------------------
+
+    private String installedVersion() {
+        try {
+            String v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            return v == null ? "?" : v;
+        } catch (Exception e) {
+            return "?";
+        }
+    }
+
+    private View buildUpdatesCard() {
+        LinearLayout card = UiKit.card(this, 14);
+        card.addView(UiKit.h2(this, "Updates"));
+        UiKit.addGap(this, card, 6);
+        card.addView(GenericRenderer.kvRow(this, "Installed version", "installed", "v" + installedVersion()));
+        updatesBody = new LinearLayout(this);
+        updatesBody.setOrientation(LinearLayout.VERTICAL);
+        card.addView(updatesBody, UiKit.matchWrap(UiKit.dp(this, 8)));
+        paintUpdates();
+        return card;
+    }
+
+    private void paintUpdates() {
+        final LinearLayout b = updatesBody;
+        if (b == null) return;
+        b.removeAllViews();
+        UpdateChecker.Result r = updateResult;
+
+        if (updateProgress != null) {
+            TextView t = UiKit.bodyText(this, updateProgress);
+            t.setTypeface(Typeface.DEFAULT_BOLD);
+            b.addView(t);
+            ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+            pb.setIndeterminate(true);
+            b.addView(pb, UiKit.matchWrap(UiKit.dp(this, 6)));
+            return;
+        }
+
+        if (r != null) {
+            if (r.status == UpdateChecker.Status.UPDATE_AVAILABLE && r.release != null) {
+                TextView hd = UiKit.bodyText(this, "New version available: v" + r.release.version);
+                hd.setTextColor(UiKit.GREEN);
+                hd.setTypeface(Typeface.DEFAULT_BOLD);
+                b.addView(hd);
+                if (r.release.notes != null && !r.release.notes.isEmpty()) {
+                    UiKit.addGap(this, b, 4);
+                    b.addView(UiKit.eyebrow(this, "Release notes", UiKit.MUTED));
+                    String notes = r.release.notes.length() > 2000 ? r.release.notes.substring(0, 2000) + "…" : r.release.notes;
+                    b.addView(UiKit.bodyText(this, notes));
+                }
+                UiKit.addGap(this, b, 8);
+                if (r.release.apkUrl != null) {
+                    Button dl = UiKit.limeButton(this, "Download & Install");
+                    dl.setOnClickListener(v -> startUpdateDownload(r.release));
+                    b.addView(dl, UiKit.matchWrap(0));
+                } else {
+                    b.addView(UiKit.muted(this, "This release has no APK attached yet."));
+                }
+            } else {
+                TextView msg = UiKit.bodyText(this, r.message);
+                if (r.status == UpdateChecker.Status.UP_TO_DATE) {
+                    msg.setTextColor(UiKit.GOOD_FG);
+                    msg.setTypeface(Typeface.DEFAULT_BOLD);
+                } else if (r.status != UpdateChecker.Status.NO_RELEASES) {
+                    msg.setTextColor(UiKit.WARN_FG);
+                }
+                b.addView(msg);
+            }
+            UiKit.addGap(this, b, 8);
+        }
+
+        Button check = UiKit.outlineButton(this, updateChecking ? "Checking…" : "Check for Updates");
+        check.setEnabled(!updateChecking);
+        check.setOnClickListener(v -> checkForUpdates());
+        b.addView(check, UiKit.matchWrap(0));
+    }
+
+    private void checkForUpdates() {
+        if (updateChecking) return;
+        updateChecking = true;
+        paintUpdates();
+        final String installed = installedVersion();
+        bg.execute(() -> {
+            UpdateChecker.Result res = UpdateChecker.checkLatest(installed);
+            ui.post(() -> {
+                updateChecking = false;
+                updateResult = res;
+                paintUpdates();
+            });
+        });
+    }
+
+    private void startUpdateDownload(final UpdateChecker.Release rel) {
+        if (updateProgress != null) return;
+        updateProgress = "Downloading v" + rel.version + "…";
+        paintUpdates();
+        final java.io.File dest = ApkFileProvider.apkFile(this);
+        bg.execute(() -> {
+            try {
+                final long[] lastUi = {0};
+                UpdateChecker.downloadApk(rel.apkUrl, dest, (done, total) -> {
+                    long now = System.currentTimeMillis();
+                    if (now - lastUi[0] < 250) return;
+                    lastUi[0] = now;
+                    String txt = "Downloading v" + rel.version + "… " + (done / (1024 * 1024)) + " MB"
+                            + (total > 0 ? " of " + (total / (1024 * 1024)) + " MB" : "");
+                    ui.post(() -> {
+                        if (updateProgress != null) {
+                            updateProgress = txt;
+                            if (updatesBody != null && updatesBody.getChildCount() > 0
+                                    && updatesBody.getChildAt(0) instanceof TextView) {
+                                ((TextView) updatesBody.getChildAt(0)).setText(txt);
+                            }
+                        }
+                    });
+                });
+                ui.post(() -> {
+                    updateProgress = null;
+                    paintUpdates();
+                    installDownloadedApk();
+                });
+            } catch (Exception e) {
+                ui.post(() -> {
+                    updateProgress = null;
+                    paintUpdates();
+                    toast("Download failed. Check your connection and try again.");
+                });
+            }
+        });
+    }
+
+    private boolean canInstallPackages() {
+        try {
+            return getPackageManager().canRequestPackageInstalls();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void installDownloadedApk() {
+        if (canInstallPackages()) {
+            launchInstaller();
+            return;
+        }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Allow app updates")
+                .setMessage("To install the update, Android needs you to allow App Playground to install apps. "
+                        + "Turn on \"Allow from this source\", then come back — the installer will open automatically.")
+                .setPositiveButton("Open settings", (d, w) -> {
+                    installPendingPermission = true;
+                    try {
+                        startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:" + getPackageName())));
+                    } catch (ActivityNotFoundException e) {
+                        installPendingPermission = false;
+                        toast("Couldn't open install settings.");
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void launchInstaller() {
+        java.io.File f = ApkFileProvider.apkFile(this);
+        if (!f.isFile()) {
+            toast("Update file is missing. Download it again.");
+            return;
+        }
+        Intent i = new Intent(Intent.ACTION_VIEW);
+        i.setDataAndType(ApkFileProvider.contentUri(), UpdateChecker.APK_MIME);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(i);
+        } catch (ActivityNotFoundException e) {
+            toast("No package installer found.");
+        }
+    }
+
+    // ---- External Apps (SSO 302 redirect -> Custom Tabs / Browser) ----------
+
+    private void launchExternalApp(final Models.AppTile tile) {
+        if (tile.ssoSlug == null) {
+            openExternalUrl(tile.url);
+            return;
+        }
+        toast("Opening " + tile.label + "…");
+        bg.execute(() -> {
+            try {
+                String ssoUrl = api.resolveSsoLaunch(tile.ssoSlug);
+                ui.post(() -> openExternalUrl(ssoUrl));
+            } catch (ApiClient.ApiException e) {
+                if (e.status == 401) ui.post(this::forceSignOutLocal);
+                else ui.post(() -> toast(e.getMessage()));
+            } catch (Exception e) {
+                ui.post(() -> toast("Could not launch " + tile.label));
+            }
+        });
+    }
+
+    private void openExternalUrl(String url) {
+        Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+        // Hint Chrome / Custom Tabs compatible browsers to open cleanly with App Playground navy bar
+        Bundle extras = new Bundle();
+        extras.putBinder("android.support.customtabs.extra.SESSION", null);
+        i.putExtras(extras);
+        i.putExtra("android.support.customtabs.extra.TOOLBAR_COLOR", UiKit.NAVY);
+        i.putExtra("android.support.customtabs.extra.SHOW_TITLE", true);
+        try {
+            startActivity(i);
+        } catch (ActivityNotFoundException e) {
+            toast("No browser app found to open link.");
+        }
+    }
+
+    private void downloadFridayPdf() {
+        toast("Downloading Friday PDF…");
+        bg.execute(() -> {
+            try {
+                ApiClient.PdfResult res = api.downloadFridayPdf(this);
+                ui.post(() -> {
+                    toast("Saved " + res.displayName);
+                    Intent view = new Intent(Intent.ACTION_VIEW);
+                    view.setDataAndType(res.uri, "application/pdf");
+                    view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    try { startActivity(view); } catch (ActivityNotFoundException ignored) {}
+                });
+            } catch (ApiClient.ApiException e) {
+                if (e.status == 401) ui.post(this::forceSignOutLocal);
+                else ui.post(() -> toast(e.getMessage()));
+            } catch (Exception e) {
+                ui.post(() -> toast("PDF download failed."));
+            }
+        });
+    }
+
+    // ---- Refresh & Deep Links -----------------------------------------------
+
+    private void refreshLanesNow() {
+        bg.execute(() -> {
+            try {
+                Models.LanesState s = api.getLanes();
+                ui.post(() -> {
+                    lanesState = s;
+                    WidgetHelper.refreshAll(this);
+                    refreshNavBadges();
+                    renderCurrent();
+                    toast("Synced");
+                });
+            } catch (ApiClient.ApiException e) {
+                if (e.status == 401) ui.post(this::forceSignOutLocal);
+                else ui.post(() -> toast(e.getMessage()));
+            } catch (Exception e) {
+                ui.post(() -> toast("Sync failed"));
+            }
+        });
+    }
+
+    private void captureDeepLink(Intent intent) {
+        if (intent == null || intent.getData() == null) return;
+        pendingDeepLink = intent.getData().toString();
+    }
+
+    private void handlePendingDeepLink() {
+        String link = pendingDeepLink;
+        pendingDeepLink = null;
+        if (link == null) return;
+        Uri u = Uri.parse(link);
+        String scheme = u.getScheme();
+        if ("appplayground".equals(scheme) && "open".equals(u.getHost())) {
+            List<String> segs = u.getPathSegments();
+            if (segs.isEmpty() || "home".equals(segs.get(0))) {
+                currentTab = Tab.HOME;
+                activeLane = null;
+                buildNavItems(isWide());
+                renderCurrent();
+                return;
+            }
+            if ("reports".equals(segs.get(0))) {
+                if (segs.size() >= 2) openLane(segs.get(1));
+                else {
+                    currentTab = Tab.REPORTS;
+                    activeLane = null;
+                    buildNavItems(isWide());
+                    renderCurrent();
+                }
+                return;
+            }
+            if ("sso".equals(segs.get(0)) && segs.size() >= 2) {
+                String slug = segs.get(1);
+                launchExternalApp(new Models.AppTile(slug, Models.ORIGIN, slug));
+                renderCurrent();
+                return;
+            }
+            if ("ext".equals(segs.get(0)) && segs.size() >= 2 && "delivery".equals(segs.get(1))) {
+                openExternalUrl("https://delivery.appplayground.space");
+                renderCurrent();
+                return;
+            }
+        } else if ("https".equals(scheme) && "appplayground.space".equals(u.getHost())) {
+            List<String> segs = u.getPathSegments();
+            if (segs.size() >= 2 && "reports".equals(segs.get(0))) {
+                openLane(segs.get(1));
+            } else if (segs.size() == 1 && "reports".equals(segs.get(0))) {
+                currentTab = Tab.REPORTS;
+                activeLane = null;
+                buildNavItems(isWide());
+                renderCurrent();
+            } else if (segs.size() == 1 && "settings".equals(segs.get(0))) {
+                currentTab = Tab.SETTINGS;
+                buildNavItems(isWide());
+                renderCurrent();
+            }
+        }
+    }
+
+    private List<String> orderedLanes() {
+        List<String> out = new ArrayList<>();
+        List<String> srv = lanesState != null ? lanesState.lanes : Models.LANE_ORDER;
+        for (String l : Models.LANE_ORDER) if (srv.contains(l)) out.add(l);
+        for (String l : srv) if (!out.contains(l)) out.add(l);
+        return out;
+    }
+
+    private static List<Models.AppTile> defaultApps() {
+        List<Models.AppTile> list = new ArrayList<>();
+        list.add(new Models.AppTile("RegisterCalc", "https://rcalc.appplayground.space", "rcalc"));
+        list.add(new Models.AppTile("Options Tracker", "https://options.appplayground.space", "options"));
+        list.add(new Models.AppTile("Delivery", "https://delivery.appplayground.space", null));
+        return list;
+    }
+
+    private void toast(String msg) {
+        if (msg == null || msg.isEmpty()) return;
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+    }
+}

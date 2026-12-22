@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">App Playground</string>
+    <string name="widget_hub_label">App Playground Hub</string>
+    <string name="widget_hub_desc">Quick launch for Home, Reports, RegisterCalc, Options Tracker, and Delivery with live unread count.</string>
+    <string name="widget_reports_label">Reports Quick Access</string>
+    <string name="widget_reports_desc">Direct access to all 8 App Playground report lanes with live unread badges.</string>
+    <string name="asset_statements" translatable="false">[{\"include\": \"https://appplayground.space/.well-known/assetlinks.json\"}]</string>
+</resources>

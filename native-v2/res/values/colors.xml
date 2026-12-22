@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="site_bg">#FFF3F6F6</color>
+    <color name="navy">#FF102831</color>
+    <color name="navy_deep">#FF0B1E26</color>
+    <color name="navy_card">#FF173742</color>
+    <color name="lime">#FFBDFF57</color>
+    <color name="green">#FF007961</color>
+    <color name="red_badge">#FFE11D48</color>
+    <color name="text_light">#FFF3F6F6</color>
+    <color name="text_muted">#FFA9BFC4</color>
+    <color name="widget_stroke">#FF244854</color>
+</resources>
