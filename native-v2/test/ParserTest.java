@@ -611,8 +611,132 @@ public class ParserTest {
             ok("settle.swipe.directionLock", sw.contains("Math.abs(dx) > Math.abs(dy) * 1.2f") && sw.contains("requestDisallowInterceptTouchEvent(true)"));
             ok("settle.swipe.snapBack", sw.contains("translationX(0)"));
             ok("settle.swipe.colors", sw.contains("ARCHIVE_COLOR") && sw.contains("RESTORE_COLOR") && sw.contains("DELETE_COLOR"));
-            ok("settle.version", mf.contains("android:versionCode=\"6\"") && mf.contains("android:versionName=\"2.3.0\""));
+            ok("settle.version", mf.contains("android:versionCode=\"7\"") && mf.contains("android:versionName=\"2.4.0\""));
             ok("settle.noWebView", !sw.contains("android.webkit") && !rr.contains("android.webkit"));
+        }
+
+
+        // ---- PB-277: Clothing Register SSO slug ------------------------------
+        eq("sso.clothing.launchPath", "clothing", Models.inferSsoSlug("https://appplayground.space/api/sso/launch/clothing"));
+        eq("sso.clothing.launchPathSlash", "clothing", Models.inferSsoSlug("https://appplayground.space/api/sso/launch/clothing/"));
+        eq("sso.clothing.subdomain", "clothing", Models.inferSsoSlug("https://clothing.appplayground.space"));
+        eq("sso.clothing.subdomainPath", "clothing", Models.inferSsoSlug("https://clothing.appplayground.space/items?x=1"));
+        eq("sso.rcalc", "rcalc", Models.inferSsoSlug("https://rcalc.appplayground.space"));
+        eq("sso.options", "options", Models.inferSsoSlug("https://options.appplayground.space/"));
+        eq("sso.rcalc.launchPath", "rcalc", Models.inferSsoSlug("https://appplayground.space/api/sso/launch/rcalc"));
+        eq("sso.unrelated", null, Models.inferSsoSlug("https://custom.appplayground.space"));
+        eq("sso.unrelatedOther", null, Models.inferSsoSlug("https://example.com/clothing"));
+        eq("sso.lookalikeHost", null, Models.inferSsoSlug("https://clothing.appplayground.space.evil.example"));
+        eq("sso.httpNoSlug", null, Models.inferSsoSlug("http://appplayground.space/api/sso/launch/clothing"));
+        eq("sso.null", null, Models.inferSsoSlug(null));
+        Models.LanesState lsClothing = Models.parseLanes("{\"today\":\"2026-12-22\",\"lanes\":[\"health\"],"
+                + "\"apps\":[{\"label\":\"Clothing Register\",\"url\":\"https://appplayground.space/api/sso/launch/clothing\"}]}");
+        Models.AppTile clothingTile = null;
+        for (Models.AppTile t : lsClothing.apps) if ("Clothing Register".equals(t.label)) clothingTile = t;
+        ok("sso.clothing.tile", clothingTile != null && "clothing".equals(clothingTile.ssoSlug));
+
+        // ---- PB-278: Health life expectancy / empty states -------------------
+        String leNote = "Rough estimate, not medical advice. Baseline for a 45-year-old man with BMI 33 and resting HR near 79 is about 76 years (likely 73-79 yr range).\n"
+                + "- Lose about 30 lb toward BMI under 30: adds about 1 to 3 years (BMI meta-analysis)\n"
+                + "- Walk 8,000+ steps most days: adds about 1 to 2 years (steps cohort)\n"
+                + "- Sleep 7-8 h consistently: adds about 0.5 to 1 years\n"
+                + "- Lower resting HR below 70 with cardio: adds about 1 to 2 years (fitness studies)\n"
+                + "Combined, these could plausibly add about 4-7 years.";
+        HealthModel.LifeExpectancy le = HealthModel.parseLifeExpectancy(new JSONObject().put("years", 76).put("note", leNote));
+        eq("le.value", "76 yrs", le.tileValue());
+        eq("le.range", "73–79", le.range);
+        eq("le.tileSub", "73–79 yr range", le.tileSub());
+        ok("le.tileSub.short", le.tileSub().length() < 30 && !le.tileSub().contains("Baseline"));
+        ok("le.baseline", le.baseline.startsWith("Baseline for a 45-year-old") && !le.baseline.toLowerCase().contains("medical advice"));
+        eq("le.rows", 4, le.rows.size());
+        eq("le.row0.change", "Lose about 30 lb toward BMI under 30", le.rows.get(0).change);
+        eq("le.row0.adds", "1 to 3 years", le.rows.get(0).adds);
+        eq("le.row0.detail", "BMI meta-analysis", le.rows.get(0).detail);
+        eq("le.row2.detail", "", le.rows.get(2).detail);
+        ok("le.combined", le.combined.startsWith("Combined,") && le.combined.contains("4-7 years"));
+        ok("le.hasCard", le.hasCard);
+        ok("le.oneDisclaimer", !le.baseline.contains("medical advice") && !le.combined.contains("medical advice") && !le.tileSub().contains("medical advice"));
+        HealthModel.LifeExpectancy leInline = HealthModel.parseLifeExpectancy(new JSONObject().put("years", 76).put("note", leNote.replace("\n", " ")));
+        eq("le.inline.rows", 4, leInline.rows.size());
+        ok("le.inline.combined", leInline.combined.startsWith("Combined"));
+        HealthModel.LifeExpectancy lePlain = HealthModel.parseLifeExpectancy(new JSONObject().put("years", 80).put("note", "Good trend overall.\nKeep walking."));
+        eq("le.plain", "Good trend overall.\nKeep walking.", lePlain.plain);
+        eq("le.plain.rows", 0, lePlain.rows.size());
+        ok("le.plain.card", lePlain.hasCard);
+        HealthModel.LifeExpectancy leNum = HealthModel.parseLifeExpectancy(77);
+        ok("le.num", !leNum.hasCard && "77 yrs".equals(leNum.tileValue()) && HealthModel.LE_DISCLAIMER.equals(leNum.tileSub()));
+        eq("le.lowHigh", "73–79", HealthModel.parseLifeExpectancy(new JSONObject().put("years", 76).put("low", 73).put("high", 79)).range);
+        eq("le.rangeBmiIgnored", "", HealthModel.leRange("BMI 33-40"));
+        eq("le.null", "—", HealthModel.parseLifeExpectancy(null).tileValue());
+        ok("empty.null", HealthModel.isEmptyData(null) && HealthModel.isEmptyData(JSONObject.NULL));
+        ok("empty.arr", HealthModel.isEmptyData(new JSONArray()) && HealthModel.isEmptyTable(new JSONArray("[]")));
+        ok("empty.points", HealthModel.isEmptyData(new JSONObject("{\"points\":[]}")));
+        ok("empty.notEmpty", !HealthModel.isEmptyData(new JSONArray("[{\"a\":1}]")) && !HealthModel.isEmptyTable(new JSONArray("[{\"a\":1}]")));
+        ok("empty.stringsTable", HealthModel.isEmptyTable(new JSONArray("[\"x\"]")));
+
+        // ---- PB-275: Credit Card Max offers_v2 model --------------------------
+        JSONObject ov2 = new JSONObject("{\"as_of\":\"2026-12-17\",\"summary\":{\"groups_retained\":2841},"
+                + "\"utilities_offers\":[{\"merchant\":\"Total Wireless\",\"cashback_offer\":\"Spend $15 or more, earn $15 back\",\"cards\":\"Amex -- Blue Cash Everyday ••6008\",\"expires\":\"Dec 31, 2026\",\"already_pays\":\"Yes (prior mark)\"},"
+                + "{\"merchant\":\"totalwireless.com\",\"cashback_offer\":\"Earn 9% Back.\",\"cards\":\"Citi -- Citi Custom Cash ••5416; Citi Strata ••5345\",\"expires\":\"Dec 18, 2026\",\"already_pays\":\"Not marked\"}],"
+                + "\"where_you_shop\":[{\"merchant\":\"Kroger\",\"cashback_offer\":\"Earn 10% back ($10 back)\",\"cards\":\"Amex -- Hilton ••6002\",\"expires\":\"No expiry listed\",\"prior_shopping\":\"12× / $2,501\"}],"
+                + "\"expiring_soon\":[{\"merchant\":\"Piada\",\"cashback_offer\":\"Earn 15% ($8 back)\",\"cards\":\"BofA -- Business Customized Cash ••5531\",\"expires\":\"Dec 22, 2026\",\"activation\":\"Unconfirmed\",\"extra_col\":\"x\"}]}");
+        List<Offers.Item> oit = Offers.items(ov2, Offers.V2);
+        eq("offers.v2.items", 4, oit.size());
+        eq("offers.v2.secOrder", "utilities", oit.get(0).sec);
+        eq("offers.v2.splitCards", 2, oit.get(1).cardList.size());
+        ok("offers.v2.issuer", oit.get(1).issuers.contains("Citi") && oit.get(3).issuers.contains("BofA"));
+        ok("offers.v2.more", oit.get(3).more.containsKey("extra_col"));
+        long oref = Offers.refDay(ov2, "2026-12-22");
+        Offers.Filter of = new Offers.Filter();
+        eq("offers.filter.all", 4, Offers.filter(oit, of, oref).size());
+        of.q = "citi strata";
+        eq("offers.filter.search", 1, Offers.filter(oit, of, oref).size());
+        of.reset();
+        of.exp = "7";
+        eq("offers.filter.exp7asOf", 2, Offers.filter(oit, of, oref).size());
+        of.reset();
+        of.exp = "none";
+        eq("offers.filter.noExpiry", "Kroger", Offers.filter(oit, of, oref).get(0).merchant);
+        of.reset();
+        of.quicken = true;
+        eq("offers.filter.quicken", 2, Offers.filter(oit, of, oref).size());
+        of.reset();
+        of.issuer = "Amex";
+        of.sec = "shop";
+        eq("offers.filter.and", 1, Offers.filter(oit, of, oref).size());
+        of.reset();
+        of.sort = "value";
+        eq("offers.sort.value", "Total Wireless", Offers.filter(oit, of, oref).get(0).merchant);
+        of.sort = "az";
+        eq("offers.sort.az", "Kroger", Offers.filter(oit, of, oref).get(0).merchant);
+        eq("offers.showing", "Showing 1 of 2,800", Offers.showing(1, 2800));
+        List<Models.ReportRow> cardsRows = Models.parseLaneReports("{\"reports\":["
+                + "{\"key\":\"day/2026-12-22/offers_v2\",\"date\":\"2026-12-22\",\"report_type\":\"offers_v2\",\"data\":{}},"
+                + "{\"key\":\"day/2026-12-21/offers\",\"date\":\"2026-12-21\",\"report_type\":\"offers\",\"data\":{\"offers\":[]}}]}");
+        eq("offers.cardsDefault", "day/2026-12-22/offers_v2", Offers.cardsDefault(cardsRows).key);
+        eq("offers.typesV2First", Arrays.asList("offers_v2", "offers"), Models.visibleReportTypes("cards", cardsRows));
+        eq("offers.label", "Rewards Offers Report", Models.typeLabel("cards", "offers_v2"));
+
+        // ---- PB-276: legacy United pay claims hidden once v2 exists ----------
+        List<Models.ReportRow> withV2 = Models.parseLaneReports("{\"reports\":["
+                + "{\"key\":\"day/2026-12-23/united_pay_claims\",\"date\":\"2026-12-23\",\"report_type\":\"united_pay_claims\",\"updated_at\":\"2026-12-23T10:00:00Z\",\"data\":{}},"
+                + "{\"key\":\"day/2026-12-22/united_pay_claims_v2\",\"date\":\"2026-12-22\",\"report_type\":\"united_pay_claims_v2\",\"updated_at\":\"2026-12-22T10:00:00Z\",\"data\":{}},"
+                + "{\"key\":\"day/2026-12-21/losses\",\"date\":\"2026-12-21\",\"report_type\":\"losses\",\"data\":{}}]}");
+        eq("claims.hide.types", Arrays.asList("united_pay_claims_v2", "losses"), Models.visibleReportTypes("claims", withV2));
+        ok("claims.hide.isHidden", Models.isHiddenType("claims", withV2, "united_pay_claims"));
+        eq("claims.hide.defaultV2EvenIfLegacyNewer", "day/2026-12-22/united_pay_claims_v2", Models.claimsDefault(withV2).key);
+        List<Models.ReportRow> legacyOnly = withV2.subList(0, 1);
+        eq("claims.hide.legacyOnlyReachable", Arrays.asList("united_pay_claims"), Models.visibleReportTypes("claims", legacyOnly));
+        ok("claims.hide.legacyOnlyNotHidden", !Models.isHiddenType("claims", legacyOnly, "united_pay_claims"));
+        eq("claims.hide.legacyOnlyDefault", "day/2026-12-23/united_pay_claims", Models.claimsDefault(legacyOnly).key);
+        ok("claims.hide.otherLaneUntouched", !Models.isHiddenType("cards", withV2, "united_pay_claims"));
+        {
+            String ma2 = new String(java.nio.file.Files.readAllBytes(new java.io.File("src/space/appplayground/app/MainActivity.java").toPath()), "UTF-8");
+            String rr2 = new String(java.nio.file.Files.readAllBytes(new java.io.File("src/space/appplayground/app/ReportRenderers.java").toPath()), "UTF-8");
+            ok("wired.offersScreen", ma2.contains("OffersScreen.build(this, selectedRow, cardsToday, wide, offersState)"));
+            ok("wired.visibleTypes", ma2.contains("Models.visibleReportTypes(laneId, rows)") && ma2.contains("← Active / Archived claims"));
+            ok("wired.lifeCard", rr2.contains("buildLifeCard(ctx, le)") && rr2.contains("\"Life expectancy & how to extend it\""));
+            ok("wired.noData", rr2.contains("\"No data yet: \""));
         }
 
         System.out.println("ALL_TESTS_PASSED count=" + passed + " cards_2800_parse_and_filter_ms=" + dt);

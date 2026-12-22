@@ -73,7 +73,7 @@ public final class Models {
     public static final class AppTile {
         public final String label;
         public final String url;
-        public final String ssoSlug; // "rcalc", "options", or null
+        public final String ssoSlug; // "rcalc", "options", "clothing" (PB-277), or null
 
         public AppTile(String label, String url, String ssoSlug) {
             this.label = label;
@@ -432,10 +432,30 @@ public final class Models {
         return t;
     }
 
+    /** SSO launch slugs the app knows (server EXTRA_APPS tiles get their slug from the URL). */
+    public static final List<String> SSO_SLUGS = Arrays.asList("rcalc", "options", "clothing");
+
+    /**
+     * PB-277: tile URL -> SSO slug. Matches the app's own subdomain
+     * (https://clothing.appplayground.space...) or an App Playground SSO launch
+     * path ending in /api/sso/launch/{slug} (e.g. https://appplayground.space/api/sso/launch/clothing).
+     * Unknown URLs return null and open directly in the browser.
+     */
     public static String inferSsoSlug(String url) {
         if (url == null) return null;
-        if (url.startsWith("https://rcalc.appplayground.space")) return "rcalc";
-        if (url.startsWith("https://options.appplayground.space")) return "options";
+        String u = url.trim();
+        for (String slug : SSO_SLUGS) {
+            String host = "https://" + slug + ".appplayground.space";
+            if (u.startsWith(host) && (u.length() == host.length() || "/?#:".indexOf(u.charAt(host.length())) >= 0)) return slug;
+        }
+        if (!u.startsWith("https://")) return null;
+        String path = u;
+        int cut = path.length();
+        for (char c : new char[]{'?', '#'}) { int i = path.indexOf(c); if (i >= 0 && i < cut) cut = i; }
+        path = path.substring(0, cut).replaceAll("/+$", "");
+        for (String slug : SSO_SLUGS) {
+            if (path.endsWith("/api/sso/launch/" + slug)) return slug;
+        }
         return null;
     }
 
@@ -871,17 +891,56 @@ public final class Models {
         return null;
     }
 
-    /** client.js claimsDefault(): prefer the v2 report unless a newer non-v2 day report exists. */
+    /** client.js claimsDefault(): prefer the v2 report unless a newer non-v2 day report exists.
+     *  PB-276: the hidden legacy united_pay_claims never wins once v2 exists. */
     public static ReportRow claimsDefault(List<ReportRow> rows) {
+        boolean hasV2 = newestOfType(rows, CLAIMS_V2) != null;
+        return preferV2(rows, CLAIMS_V2, hasV2 ? CLAIMS_HIDDEN : java.util.Collections.<String>emptyList());
+    }
+
+    /** client.js preferV2(): newest `type` report unless a newer (later date) non-hidden day report exists. */
+    public static ReportRow preferV2(List<ReportRow> rows, String type, List<String> hidden) {
         if (rows == null || rows.isEmpty()) return null;
-        ReportRow v2 = newestOfType(rows, CLAIMS_V2);
-        if (v2 == null) return rows.get(0);
+        ReportRow v2 = newestOfType(rows, type);
+        if (v2 == null) {
+            for (ReportRow r : rows) if (!hidden.contains(r.reportType)) return r;
+            return rows.get(0);
+        }
         String v2Stamp = claimStamp(v2), v2Date = dateOf(v2);
         for (ReportRow r : rows) {
-            if (!r.isDaily() || CLAIMS_V2.equals(r.reportType)) continue;
+            if (!r.isDaily() || type.equals(r.reportType) || hidden.contains(r.reportType)) continue;
             if (claimStamp(r).compareTo(v2Stamp) > 0 && dateOf(r).compareTo(v2Date) > 0) return r;
         }
         return v2;
+    }
+
+    // ---- PB-276: hide the redundant legacy "United pay claims" button --------
+    public static final List<String> CLAIMS_HIDDEN = Arrays.asList("united_pay_claims");
+
+    /** True when this report type's tab/chip is hidden on the lane (legacy united_pay_claims once v2 exists). */
+    public static boolean isHiddenType(String laneId, List<ReportRow> rows, String type) {
+        return "claims".equals(laneId) && CLAIMS_HIDDEN.contains(type) && newestOfType(rows, CLAIMS_V2) != null;
+    }
+
+    /** Report-type chips for a lane: distinct types in row order, hidden types removed, cards offers_v2 first. */
+    public static List<String> visibleReportTypes(String laneId, List<ReportRow> rows) {
+        List<String> out = new ArrayList<>();
+        if (rows == null) return out;
+        for (ReportRow r : rows)
+            if (isNonEmpty(r.reportType) && !out.contains(r.reportType) && !isHiddenType(laneId, rows, r.reportType))
+                out.add(r.reportType);
+        if ("cards".equals(laneId) && out.remove(Offers.V2)) out.add(0, Offers.V2);
+        return out;
+    }
+
+    /** Chip / tab label for a report type (web CLAIMS_LABELS / CARDS_LABELS). */
+    public static String typeLabel(String laneId, String type) {
+        if ("cards".equals(laneId)) {
+            if (Offers.V2.equals(type)) return "Rewards Offers Report";
+            if (Offers.LEGACY.equals(type)) return "Offers (legacy)";
+        }
+        if ("claims".equals(laneId) && "united_pay_claims".equals(type)) return "United pay claims (legacy)";
+        return humanLabel(type);
     }
 
     private static String claimStamp(ReportRow r) {
@@ -1017,6 +1076,7 @@ public final class Models {
             case "trade_board": return "Trade board";
             case "united_pay_claims": return "United pay claims";
             case "united_pay_claims_v2": return "Active / Archived claims";
+            case "offers_v2": return "Rewards Offers Report";
             case "hit_quicken": return "Hit Quicken";
             case "sent_out": return "Sent out";
             case "cost_basis": return "Cost basis";

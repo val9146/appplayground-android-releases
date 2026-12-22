@@ -657,12 +657,10 @@ public final class ReportRenderers {
         if (fd.has("fat_g") && !fd.isNull("fat_g")) macros.add("F " + fmtVal(fd.opt("fat_g"), "g", 0));
         String fdSub = joinNonEmpty(String.join(" · ", macros), fdCal != null ? Models.optStringOrNull(fd, "summary") : null);
 
-        Object leRaw = x.opt("life_expectancy");
-        JSONObject le = leRaw instanceof JSONObject ? (JSONObject) leRaw
-                : (Models.isFiniteDouble(leRaw) ? wrap("years", leRaw) : wrap("summary", leRaw));
-        Object leObj = pick(le.opt("years"), le.opt("value"), le.opt("estimate"), le.opt("summary"));
-        String leVal = Models.isFiniteDouble(leObj) ? fmtVal(leObj, "yrs", 0) : fmtVal(leObj, "", 0);
-        String leSub = joinNonEmpty(Models.optStringOrNull(le, "note"), "Rough estimate, not medical advice");
+        // PB-278: compact tile ("76 yrs" + "73–79 yr range"); the long note gets its own card.
+        HealthModel.LifeExpectancy le = HealthModel.parseLifeExpectancy(x.opt("life_expectancy"));
+        String leVal = le.value instanceof Number ? fmtVal(le.value, "yrs", 0) : fmtVal(le.value, "", 0);
+        String leSub = le.tileSub();
 
         List<View> kpis = Arrays.<View>asList(
                 UiKit.kpiCard(ctx, "Weight", wVal, String.join(" · ", wSubParts), 0),
@@ -675,6 +673,9 @@ public final class ReportRenderers {
         );
         addKpiGrid(ctx, root, kpis, wide ? 3 : 2, 8);
 
+        // PB-278: "Life expectancy & how to extend it" directly below the KPI row.
+        if (le.hasCard) root.addView(buildLifeCard(ctx, le), UiKit.matchWrap(UiKit.dp(ctx, 10)));
+
         // Data Sources (N) — compact, collapsed-by-default drawer under the KPIs
         if (!sources.isEmpty()) {
             root.addView(buildSourcesDrawer(ctx, sources), UiKit.matchWrap(UiKit.dp(ctx, 10)));
@@ -683,29 +684,39 @@ public final class ReportRenderers {
         // 5 Canvas charts
         JSONObject ch = x.optJSONObject("charts");
         List<View> chartCards = new ArrayList<>();
+        List<String> emptyNames = new ArrayList<>();
         for (String[] def : HEALTH_CHARTS) {
             Object src = ch != null && ch.has(def[0]) ? ch.opt(def[0]) : x.opt(def[0]);
-            Models.ChartModel cm = Models.parseChart(def[1], src, def[2]);
+            Models.ChartModel cm = HealthModel.isEmptyData(src) ? null : Models.parseChart(def[1], src, def[2]);
             if (cm != null) {
                 chartCards.add(ChartView.buildCard(ctx, cm));
+            } else {
+                emptyNames.add(def[1]);
             }
         }
         if (!chartCards.isEmpty()) {
             addKpiGrid(ctx, root, chartCards, wide ? 2 : 1, 10);
         }
 
-        // 6 Tables as stacked native cards
+        // 6 Tables as stacked native cards (PB-278: empty ones collapse into one line)
         for (String[] tbl : HEALTH_TABLES) {
+            Object tv = x.opt(tbl[0]);
+            if (HealthModel.isEmptyTable(tv)) {
+                emptyNames.add(tbl[1]);
+                continue;
+            }
             LinearLayout card = UiKit.card(ctx, 14);
             card.addView(UiKit.h2(ctx, tbl[1]));
             UiKit.addGap(ctx, card, 8);
-            Object tv = x.opt(tbl[0]);
-            if (tv == null || tv == JSONObject.NULL) {
-                card.addView(UiKit.muted(ctx, "Nothing to show yet."));
-            } else {
-                GenericRenderer.renderInto(ctx, card, tbl[0], tv, 0);
-            }
+            GenericRenderer.renderInto(ctx, card, tbl[0], tv, 0);
             root.addView(card, UiKit.matchWrap(UiKit.dp(ctx, 10)));
+        }
+        if (!emptyNames.isEmpty()) {
+            LinearLayout nd = UiKit.card(ctx, 10);
+            TextView t = UiKit.muted(ctx, "No data yet: " + String.join(" · ", emptyNames));
+            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            nd.addView(t);
+            root.addView(nd, UiKit.matchWrap(UiKit.dp(ctx, 10)));
         }
 
         // Any extra fields in "More"
@@ -724,6 +735,76 @@ public final class ReportRenderers {
             GenericRenderer.renderInto(ctx, more, "more", extra, 0);
             root.addView(more, UiKit.matchWrap(UiKit.dp(ctx, 10)));
         }
+    }
+
+    /** PB-278: baseline sentence, Change | Adds (years) list, combined gain line, ONE disclaimer. */
+    private static View buildLifeCard(Context ctx, HealthModel.LifeExpectancy le) {
+        LinearLayout card = UiKit.card(ctx, 14);
+        card.addView(UiKit.h2(ctx, "Life expectancy & how to extend it"));
+        UiKit.addGap(ctx, card, 6);
+        if (!le.rows.isEmpty()) {
+            if (!le.baseline.isEmpty()) {
+                card.addView(UiKit.bodyText(ctx, le.baseline));
+                UiKit.addGap(ctx, card, 8);
+            }
+            card.addView(lifeRow(ctx, "Change", null, "Adds (years)", true));
+            for (int i = 0; i < le.rows.size(); i++) {
+                HealthModel.Row r = le.rows.get(i);
+                View rv = lifeRow(ctx, r.change, r.detail, r.adds, false);
+                if (i % 2 == 1) rv.setBackgroundColor(0xFFF8FAFC);
+                card.addView(rv);
+            }
+            for (String o : le.other) {
+                UiKit.addGap(ctx, card, 6);
+                card.addView(UiKit.bodyText(ctx, o));
+            }
+            if (!le.combined.isEmpty()) {
+                UiKit.addGap(ctx, card, 8);
+                TextView c = UiKit.bodyText(ctx, le.combined);
+                c.setTypeface(Typeface.DEFAULT_BOLD);
+                card.addView(c);
+            }
+        } else {
+            // Unparseable note: plain wrapped text, line breaks kept, no pill/badge.
+            card.addView(UiKit.bodyText(ctx, le.plain));
+        }
+        UiKit.addGap(ctx, card, 8);
+        TextView d = UiKit.muted(ctx, HealthModel.LE_DISCLAIMER);
+        d.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        d.setTypeface(Typeface.DEFAULT, Typeface.ITALIC);
+        card.addView(d);
+        return card;
+    }
+
+    private static View lifeRow(Context ctx, String change, String detail, String adds, boolean head) {
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        int p = UiKit.dp(ctx, 8);
+        row.setPadding(p, p, p, p);
+        if (head) row.setBackgroundColor(UiKit.NAVY);
+        LinearLayout left = new LinearLayout(ctx);
+        left.setOrientation(LinearLayout.VERTICAL);
+        TextView c = new TextView(ctx);
+        c.setText(change);
+        c.setTextSize(TypedValue.COMPLEX_UNIT_SP, head ? 12.5f : 13.5f);
+        c.setTextColor(head ? Color.WHITE : UiKit.TEXT);
+        if (head) c.setTypeface(Typeface.DEFAULT_BOLD);
+        left.addView(c);
+        if (detail != null && !detail.isEmpty()) {
+            TextView dt = UiKit.muted(ctx, detail);
+            dt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            left.addView(dt);
+        }
+        row.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView a = new TextView(ctx);
+        a.setText(adds);
+        a.setTextSize(TypedValue.COMPLEX_UNIT_SP, head ? 12.5f : 13.5f);
+        a.setTypeface(Typeface.DEFAULT_BOLD);
+        a.setTextColor(head ? Color.WHITE : UiKit.GREEN);
+        a.setGravity(Gravity.END);
+        a.setPadding(UiKit.dp(ctx, 10), 0, 0, 0);
+        row.addView(a, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return row;
     }
 
     /** Collapsible "Data Sources (N)" card. Collapsed by default so KPIs stay prominent. */

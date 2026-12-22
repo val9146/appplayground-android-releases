@@ -76,6 +76,8 @@ public class MainActivity extends Activity {
     private String activeLane = null; // null = hub/tab root, non-null = inside report lane detail
     private String activeReportType = null;
     private String activeReturnFilter = "All";
+    /** PB-275: Credit Card Max search / filter state (kept across refreshes of the same report). */
+    private final OffersScreen.State offersState = new OffersScreen.State();
     private String pendingDeepLink = null;
     private String searchQuery = "";
     private long lastUserTouchMs = 0L;
@@ -1306,13 +1308,28 @@ public class MainActivity extends Activity {
             ctrlWrap.addView(sp, UiKit.matchWrap(0));
             page.addView(ctrlWrap);
         } else {
-            Set<String> types = new LinkedHashSet<>();
-            for (Models.ReportRow r : rows) if (Models.isNonEmpty(r.reportType)) types.add(r.reportType);
-            if (types.size() > 1) {
+            // PB-276: the legacy united_pay_claims chip is hidden once v2 exists;
+            // PB-275: cards shows "Rewards Offers Report" first.
+            List<String> types = Models.visibleReportTypes(laneId, rows);
+            boolean hiddenOpen = selectedRow != null && Models.isHiddenType(laneId, rows, selectedRow.reportType);
+            if (hiddenOpen) {
+                // A legacy report opened directly (search / history) still renders, with a way back.
+                ViewGroup chips = UiKit.flowRow(this, 6, 5);
+                Button backToV2 = smallFilterChip("← Active / Archived claims", false);
+                backToV2.setOnClickListener(v -> {
+                    activeReportType = Models.CLAIMS_V2;
+                    selectedRow = Models.newestOfType(rows, Models.CLAIMS_V2);
+                    renderReportDetailScreen(laneId);
+                    markCurrentReadIfNeeded(laneId, selectedRow);
+                });
+                chips.addView(backToV2);
+                ctrlWrap.addView(chips);
+                page.addView(ctrlWrap);
+            } else if (types.size() > 1) {
                 ViewGroup chips = UiKit.flowRow(this, 6, 5);
                 for (final String tp : types) {
                     boolean active = selectedRow != null && tp.equals(selectedRow.reportType);
-                    Button b = smallFilterChip(Models.humanLabel(tp), active);
+                    Button b = smallFilterChip(Models.typeLabel(laneId, tp), active);
                     b.setOnClickListener(v -> {
                         activeReportType = tp;
                         for (Models.ReportRow r : rows) {
@@ -1342,7 +1359,9 @@ public class MainActivity extends Activity {
 
         // Special virtualized ListView screen for Credit Card Max (2,790+ offers!)
         if ("cards".equals(laneId)) {
-            View cardsView = ReportRenderers.buildCardsScreen(this, selectedRow);
+            String cardsToday = laneToday.containsKey(laneId) ? laneToday.get(laneId)
+                    : (lanesState != null ? lanesState.today : "");
+            View cardsView = OffersScreen.build(this, selectedRow, cardsToday, wide, offersState);
             cardsView.setPadding(pad, UiKit.dp(this, 10), pad, 0);
             page.addView(cardsView, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -1472,13 +1491,15 @@ public class MainActivity extends Activity {
 
     private Models.ReportRow pickInitialRow(String laneId, List<Models.ReportRow> rows) {
         if (rows == null || rows.isEmpty()) return null;
-        if (activeReportType != null) {
+        if (activeReportType != null && !Models.isHiddenType(laneId, rows, activeReportType)) {
             for (Models.ReportRow r : rows) {
                 if (activeReportType.equals(r.reportType)) return r;
             }
         }
         // Claims lane: prefer the v2 Active / Archived report (client.js claimsDefault).
         if ("claims".equals(laneId)) return Models.claimsDefault(rows);
+        // Cards lane (PB-275): newest offers_v2 unless a newer legacy report exists.
+        if ("cards".equals(laneId)) return Offers.cardsDefault(rows);
         return rows.get(0);
     }
 
