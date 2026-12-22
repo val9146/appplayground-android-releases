@@ -85,6 +85,7 @@ public class MainActivity extends Activity {
     // Live data cache
     private Models.LanesState lanesState = null;
     private Models.SettingsInfo settingsInfo = null;
+    private boolean settingsFetchInFlight = false;
     private final Map<String, List<Models.ReportRow>> laneReports = new HashMap<>();
     private final Map<String, String> laneToday = new HashMap<>();
     private Models.ReportRow selectedRow = null;
@@ -118,7 +119,10 @@ public class MainActivity extends Activity {
         }
 
         rootFrame = new FrameLayout(this);
-        rootFrame.setBackgroundColor(UiKit.BG);
+        // The system-bar inset padding of rootFrame is the status/nav bar backdrop
+        // (Android 15+ edge-to-edge ignores setStatusBarColor), so paint it navy to match
+        // the light status-bar icons; every screen inside paints its own opaque surface.
+        rootFrame.setBackgroundColor(UiKit.NAVY);
         rootFrame.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_AUTO);
         rootFrame.setOnApplyWindowInsetsListener((v, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
@@ -288,6 +292,30 @@ public class MainActivity extends Activity {
     private void applyShellInsets() {
         if (rootFrame == null) return;
         rootFrame.setPadding(insetLeft, insetTop, insetRight, insetBottom);
+    }
+
+    /**
+     * v2.1.1 (PB-266): the single way a tab screen is placed on screen. Always clears
+     * contentHost first, so an async re-render can never stack a second screen over a
+     * stale one (the Settings "overlay" bug), and guarantees an opaque BG surface.
+     */
+    private void mountScreen(View screen) {
+        if (contentHost == null || screen == null) return;
+        contentHost.removeAllViews();
+        if (screen.getBackground() == null) screen.setBackgroundColor(UiKit.BG);
+        contentHost.addView(screen, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    /** Opaque, fade-free ScrollView for tab content (no ghosting of anything behind it). */
+    private ScrollView newScreenScroll() {
+        ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(UiKit.BG);
+        sv.setFillViewport(true);
+        sv.setClipToPadding(false);
+        sv.setVerticalFadingEdgeEnabled(false);
+        sv.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        return sv;
     }
 
     // ---- Session & Auth -----------------------------------------------------
@@ -740,7 +768,7 @@ public class MainActivity extends Activity {
 
     private void renderHomeScreen() {
         boolean wide = isWide();
-        ScrollView sv = new ScrollView(this);
+        ScrollView sv = newScreenScroll();
         sv.setFillViewport(true);
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -850,8 +878,7 @@ public class MainActivity extends Activity {
         }
 
         sv.addView(body);
-        contentHost.addView(sv, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        mountScreen(sv);
     }
 
     private View buildHomeAppCard(String title, String subtitle, int iconRes, int tone, int unread, Runnable onClick) {
@@ -965,11 +992,10 @@ public class MainActivity extends Activity {
             }
             wrapper.addView(grid, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-            contentHost.addView(wrapper, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            mountScreen(wrapper);
         } else {
             // Cover screen (<600dp): smooth scrollable 2-column grid
-            ScrollView sv = new ScrollView(this);
+            ScrollView sv = newScreenScroll();
             sv.setFillViewport(true);
             LinearLayout grid = new LinearLayout(this);
             grid.setOrientation(LinearLayout.VERTICAL);
@@ -990,8 +1016,7 @@ public class MainActivity extends Activity {
             sv.addView(grid);
             wrapper.addView(sv, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-            contentHost.addView(wrapper, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            mountScreen(wrapper);
         }
     }
 
@@ -1185,8 +1210,7 @@ public class MainActivity extends Activity {
             loading.addView(lt);
             page.addView(loading, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-            contentHost.addView(page, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            mountScreen(page);
             return;
         }
 
@@ -1197,8 +1221,7 @@ public class MainActivity extends Activity {
             empty.addView(UiKit.muted(this, "No reports yet in " + Models.laneTitle(laneId) + "."));
             page.addView(empty, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-            contentHost.addView(page, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            mountScreen(page);
             return;
         }
 
@@ -1282,12 +1305,11 @@ public class MainActivity extends Activity {
             cardsView.setPadding(pad, UiKit.dp(this, 10), pad, 0);
             page.addView(cardsView, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-            contentHost.addView(page, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            mountScreen(page);
             return;
         }
 
-        ScrollView sv = new ScrollView(this);
+        ScrollView sv = newScreenScroll();
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(pad, UiKit.dp(this, 10), pad, UiKit.dp(this, 24));
@@ -1362,8 +1384,7 @@ public class MainActivity extends Activity {
         sv.addView(body);
         page.addView(sv, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        contentHost.addView(page, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        mountScreen(page);
     }
 
     private Models.ReportRow pickInitialRow(String laneId, List<Models.ReportRow> rows) {
@@ -1414,7 +1435,7 @@ public class MainActivity extends Activity {
         if (!searchQuery.isEmpty()) box.setText(searchQuery);
         page.addView(box, UiKit.matchWrap(UiKit.dp(this, 10)));
 
-        final ScrollView sv = new ScrollView(this);
+        final ScrollView sv = newScreenScroll();
         final LinearLayout results = new LinearLayout(this);
         results.setOrientation(LinearLayout.VERTICAL);
         results.setPadding(0, UiKit.dp(this, 10), 0, UiKit.dp(this, 24));
@@ -1484,8 +1505,7 @@ public class MainActivity extends Activity {
         });
 
         paint.run();
-        contentHost.addView(page, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        mountScreen(page);
     }
 
     private View searchHitCard(String title, String rightLabel, final String laneId, final Models.ReportRow row) {
@@ -1518,11 +1538,12 @@ public class MainActivity extends Activity {
 
     private void renderSettingsScreen() {
         boolean wide = isWide();
-        ScrollView sv = new ScrollView(this);
+        ScrollView sv = newScreenScroll();
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         int p = UiKit.dp(this, wide ? 20 : 14);
-        body.setPadding(p, p, p, p);
+        // Extra bottom padding so the last card clears the bottom bar / gesture area cleanly.
+        body.setPadding(p, p, p, p + UiKit.dp(this, 24));
 
         TextView title = new TextView(this);
         title.setText("Settings");
@@ -1645,23 +1666,45 @@ public class MainActivity extends Activity {
         body.addView(pwCard, UiKit.matchWrap(UiKit.dp(this, 12)));
 
         sv.addView(body);
-        contentHost.addView(sv, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        mountScreen(sv);
 
-        if (settingsInfo == null) {
+        // v2.1.1 (PB-266): v2.1.0 called renderSettingsScreen() again from this callback
+        // WITHOUT clearing contentHost, so a second transparent ScrollView was stacked on
+        // top of the first and the original Settings stayed visible behind it while
+        // scrolling. Now the loaded passkey row is patched into the live Connection card
+        // in place (no stacking, no lost password input), and only one fetch runs at a time.
+        if (settingsInfo == null && !settingsFetchInFlight) {
+            settingsFetchInFlight = true;
+            final LinearLayout liveStatusCard = statusCard;
             bg.execute(() -> {
                 try {
                     Models.SettingsInfo info = api.getSettings();
                     ui.post(() -> {
+                        settingsFetchInFlight = false;
                         settingsInfo = info;
-                        if (currentTab == Tab.SETTINGS) renderSettingsScreen();
+                        if (info == null || isFinishing()) return;
+                        boolean settingsVisible = restricted || currentTab == Tab.SETTINGS;
+                        if (settingsVisible && liveStatusCard.isAttachedToWindow()
+                                && liveStatusCard.getChildCount() >= SETTINGS_PASSKEY_ROW_INDEX) {
+                            liveStatusCard.addView(GenericRenderer.kvRow(this, "Passkey", "passkey",
+                                    info.passkeyEnrolled ? "Enrolled" : "Not enrolled"),
+                                    SETTINGS_PASSKEY_ROW_INDEX, UiKit.matchWrap(UiKit.dp(this, 4)));
+                        } else if (settingsVisible) {
+                            renderCurrent(); // renderCurrent() clears contentHost first
+                        }
                     });
                 } catch (ApiClient.ApiException e) {
+                    ui.post(() -> settingsFetchInFlight = false);
                     if (e.status == 401) ui.post(this::forceSignOutLocal);
-                } catch (Exception ignored) {}
+                } catch (Exception ignored) {
+                    ui.post(() -> settingsFetchInFlight = false);
+                }
             });
         }
     }
+
+    /** Connection card children: h2, gap, Server, Session, Engine -> Passkey goes at index 5. */
+    private static final int SETTINGS_PASSKEY_ROW_INDEX = 5;
 
     // ---- App Updates (GitHub Releases) ---------------------------------------
 

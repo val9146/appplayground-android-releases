@@ -17,6 +17,12 @@ public class ParserTest {
         passed++;
     }
 
+    private static int countOf(String hay, String needle) {
+        int n = 0, i = 0;
+        while ((i = hay.indexOf(needle, i)) >= 0) { n++; i += needle.length(); }
+        return n;
+    }
+
     private static void ok(String name, boolean cond) {
         if (!cond) throw new AssertionError(name + " FAILED");
         passed++;
@@ -265,6 +271,29 @@ public class ParserTest {
         eq("eval.500", UpdateChecker.Status.ERROR, UpdateChecker.evaluate(500, "", null, "2.1.0").status);
         eq("eval.badJson", UpdateChecker.Status.ERROR, UpdateChecker.evaluate(200, "<html>", null, "2.1.0").status);
         eq("repo.const", "val9146/appplayground-android-releases", UpdateChecker.RELEASES_REPO);
+
+        // v2.1.1 (PB-266) layout regression guard: Settings/tab screens must never stack.
+        java.io.File maFile = new java.io.File("src/space/appplayground/app/MainActivity.java");
+        ok("layout.source.found", maFile.isFile());
+        {
+            String ma = new String(java.nio.file.Files.readAllBytes(maFile.toPath()), "UTF-8");
+            int mountIdx = ma.indexOf("private void mountScreen(View screen)");
+            ok("layout.mountScreen.exists", mountIdx > 0);
+            String mountBody = ma.substring(mountIdx, ma.indexOf("\n    }\n", mountIdx));
+            ok("layout.mountScreen.clearsFirst",
+                    mountBody.indexOf("contentHost.removeAllViews()") >= 0
+                            && mountBody.indexOf("contentHost.removeAllViews()") < mountBody.indexOf("contentHost.addView("));
+            ok("layout.mountScreen.opaqueBg", mountBody.contains("setBackgroundColor(UiKit.BG)"));
+            eq("layout.contentHost.addView.onlyInMount", 1, countOf(ma, "contentHost.addView("));
+            ok("layout.settings.noAsyncRestack", !ma.contains("if (currentTab == Tab.SETTINGS) renderSettingsScreen();"));
+            ok("layout.settings.usesOpaqueScroll", ma.contains("ScrollView sv = newScreenScroll();"));
+            int scrollIdx = ma.indexOf("private ScrollView newScreenScroll()");
+            String scrollBody = ma.substring(scrollIdx, ma.indexOf("\n    }\n", scrollIdx));
+            ok("layout.scroll.opaque", scrollBody.contains("setBackgroundColor(UiKit.BG)"));
+            ok("layout.scroll.clipToPaddingFalse", scrollBody.contains("setClipToPadding(false)"));
+            ok("layout.scroll.noFadingEdge", scrollBody.contains("setVerticalFadingEdgeEnabled(false)"));
+            ok("layout.noWebView", !ma.contains("android.webkit"));
+        }
 
         System.out.println("ALL_TESTS_PASSED count=" + passed + " cards_2800_parse_and_filter_ms=" + dt);
     }

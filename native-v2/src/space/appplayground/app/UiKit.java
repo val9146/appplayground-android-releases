@@ -271,6 +271,7 @@ public final class UiKit {
         b.setBackground(rippleDark(ctx, NAVY, NAVY, 12));
         b.setPadding(dp(ctx, 16), dp(ctx, 10), dp(ctx, 16), dp(ctx, 10));
         b.setMinHeight(dp(ctx, 44));
+        b.setStateListAnimator(null); // v2.1.1: no elevation/shadow drawn over scrolled cards
         return b;
     }
 
@@ -284,6 +285,7 @@ public final class UiKit {
         b.setBackground(rippleCard(ctx, LIME, LIME, 12));
         b.setPadding(dp(ctx, 16), dp(ctx, 10), dp(ctx, 16), dp(ctx, 10));
         b.setMinHeight(dp(ctx, 44));
+        b.setStateListAnimator(null); // v2.1.1: no elevation/shadow drawn over scrolled cards
         return b;
     }
 
@@ -297,6 +299,7 @@ public final class UiKit {
         b.setBackground(rippleCard(ctx, CARD, BORDER, 12));
         b.setPadding(dp(ctx, 12), dp(ctx, 8), dp(ctx, 12), dp(ctx, 8));
         b.setMinHeight(dp(ctx, 40));
+        b.setStateListAnimator(null); // v2.1.1: no elevation/shadow drawn over scrolled cards
         return b;
     }
 

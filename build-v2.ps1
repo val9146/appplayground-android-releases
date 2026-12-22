@@ -7,8 +7,8 @@ param(
     [string]$Sdk = "$env:LOCALAPPDATA\Android\Sdk",
     [string]$BuildTools = "36.0.0",
     [string]$Platform = "android-36",
-    [int]$VersionCode = 3,
-    [string]$VersionName = "2.1.0",
+    [int]$VersionCode = 4,
+    [string]$VersionName = "2.1.1",
     [int]$MinSdk = 26,
     [int]$TargetSdk = 35,
     [string]$Keystore = "",
@@ -50,7 +50,7 @@ try {
     Invoke-Tool "$BT\aapt2.exe" @('compile', '--dir', 'res', '-o', "$O\compiled\res.zip")
     Invoke-Tool "$BT\aapt2.exe" @('link', '-o', "$O\unsigned.apk", '-I', $AJ, '--manifest', 'AndroidManifest.xml',
         '--java', "$O\gen", '--min-sdk-version', "$MinSdk", '--target-sdk-version', "$TargetSdk",
-        '--version-code', "$VersionCode", '--version-name', $VersionName, "$O\compiled\res.zip")
+        '--version-code', "$VersionCode", '--version-name', $VersionName, '--replace-version', "$O\compiled\res.zip")
 
     Write-Host "== javac"
     $sources = @(Get-ChildItem -Recurse -Filter *.java -Path 'src', "$O\gen" | ForEach-Object { '"' + ($_.FullName -replace '\\', '/') + '"' })
