@@ -1,9 +1,9 @@
 #!/bin/bash
 set -euo pipefail
-ROOT=/workspace/appplayground-android
-SDK=$ROOT/toolchain/sdk
-BT=$SDK/build-tools/35.0.0
-AJ=$SDK/platforms/android-35/android.jar
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+SDK="${ANDROID_SDK_ROOT:-$ROOT/toolchain/sdk}"
+BT=$SDK/build-tools/36.0.0
+AJ=$SDK/platforms/android-36/android.jar
 P=$ROOT/native-v2
 O=$P/obj
 rm -rf "$O"; mkdir -p "$O/compiled" "$O/gen" "$O/classes" "$O/dex"
@@ -20,7 +20,7 @@ cd "$O/dex" && zip -q -X "$O/unsigned.apk" classes.dex && cd "$O"
 KS=$ROOT/keystore/appplayground-release.jks
 PW=$ROOT/keystore/keystore.pass
 export APG_KS_PASS="$(head -n1 "$PW")"
-OUT="$ROOT/AppPlayground-ZFold8Ultra-v2.0.0-native.apk"
+OUT="$ROOT/AppPlayground-ZFold8Ultra-v2.2.0-native.apk"
 "$BT/apksigner" sign --ks "$KS" --ks-key-alias appplayground --ks-pass "env:APG_KS_PASS" --key-pass "env:APG_KS_PASS" \
   --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
   --out "$OUT" aligned.apk
