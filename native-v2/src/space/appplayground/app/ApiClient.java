@@ -70,6 +70,9 @@ public final class ApiClient {
         JSONObject body = new JSONObject();
         try {
             body.put("password", password);
+            // PB-279: trusted phone -> 7-day session without 10-minute idle expiry.
+            body.put("device_id", store.deviceId());
+            body.put("device_label", SessionPolicy.deviceLabel(Build.MANUFACTURER, Build.MODEL));
         } catch (Exception e) {
             throw new ApiException(400, "Invalid password input");
         }
@@ -83,11 +86,15 @@ public final class ApiClient {
         if (cookieVal == null || cookieVal.isEmpty()) {
             throw new ApiException(500, "Server did not issue a session cookie.");
         }
-        boolean mustChange = false;
+        boolean mustChange = false, trusted = false;
+        long expiresAt = 0L;
         try {
-            mustChange = new JSONObject(r.body).optBoolean("must_change", false);
+            JSONObject o = new JSONObject(r.body);
+            mustChange = o.optBoolean("must_change", false);
+            trusted = o.optBoolean("trusted", false);
+            expiresAt = SessionPolicy.parseIso(o.optString("expires_at", ""));
         } catch (Exception ignored) {}
-        store.saveCookie(cookieVal, mustChange);
+        store.saveCookie(cookieVal, mustChange, expiresAt, trusted);
         return new Models.LoginResult(true, mustChange, cookieVal);
     }
 
@@ -136,9 +143,44 @@ public final class ApiClient {
         }
         String newCookie = Models.extractCookieValue(r.setCookies, Models.COOKIE_NAME);
         if (newCookie != null && !newCookie.isEmpty()) {
-            store.saveCookie(newCookie, false);
+            // The server keeps this session's trust and absolute expiry on a password change.
+            store.saveCookie(newCookie, false, store.getServerExpiresAt(), store.isTrusted());
         } else {
             store.setRestricted(false);
+        }
+    }
+
+    /**
+     * PB-279: GET /api/reports/latest-meta for the background new-report check.
+     * Returns the JSON body, or null when there is no session or the server says 401
+     * (expired / revoked). Never clears the stored session (the foreground app handles
+     * a real sign-out) and, being a GET, never extends or shortens the session.
+     */
+    public String getLatestMetaQuiet() throws IOException {
+        if (store.getCookie() == null) return null;
+        HttpResp r;
+        try {
+            r = request("GET", "/api/reports/latest-meta", null, true);
+        } catch (ApiException e) {
+            if (e.status == 401) return null;
+            throw e;
+        }
+        if (r.code == 401 || r.code == 403) return null;
+        if (r.code < 200 || r.code >= 300) throw new ApiException(r.code, "Report check failed");
+        return r.body;
+    }
+
+    /** PB-279: sign out every trusted device and every other session (this one stays). */
+    public int revokeAllDevices() throws IOException {
+        HttpResp r = request("POST", "/api/settings/devices/revoke-all", "{}", true);
+        checkAuth(r);
+        if (r.code < 200 || r.code >= 300) {
+            throw new ApiException(r.code, Models.parseErrorMessage(r.body, "Could not sign out other devices."));
+        }
+        try {
+            return new JSONObject(r.body).optInt("revoked", 0);
+        } catch (Exception e) {
+            return 0;
         }
     }
 

@@ -31,14 +31,22 @@ public final class SessionStore {
     private static final String K_COOKIE_IV = "c_iv";
     private static final String K_SAVED_AT = "saved_at";
     private static final String K_RESTRICTED = "restricted";
+    private static final String K_EXPIRES_AT = "expires_at";   // server-reported expiry (ms), 0 = unknown
+    private static final String K_TRUSTED = "trusted";
+    // PB-279: stable per-install device id (not a secret) in its own prefs file so
+    // clearing the session never changes it.
+    private static final String PREF_DEVICE = "apg_device";
+    private static final String K_DEVICE_ID = "device_id";
 
     private final SharedPreferences sessionPrefs;
     private final SharedPreferences widgetPrefs;
+    private final SharedPreferences devicePrefs;
 
     public SessionStore(Context ctx) {
         Context app = ctx.getApplicationContext();
         this.sessionPrefs = app.getSharedPreferences(PREF_SESSION, Context.MODE_PRIVATE);
         this.widgetPrefs = app.getSharedPreferences(PREF_WIDGET, Context.MODE_PRIVATE);
+        this.devicePrefs = app.getSharedPreferences(PREF_DEVICE, Context.MODE_PRIVATE);
     }
 
     private static SecretKey getOrCreateKey() throws Exception {
@@ -59,6 +67,11 @@ public final class SessionStore {
     }
 
     public synchronized void saveCookie(String cookieValue, boolean restricted) {
+        saveCookie(cookieValue, restricted, 0L, false);
+    }
+
+    /** PB-279: also stores the server expiry (ms, 0 = unknown) and whether the session is trusted. */
+    public synchronized void saveCookie(String cookieValue, boolean restricted, long expiresAt, boolean trusted) {
         if (cookieValue == null || cookieValue.isEmpty()) return;
         try {
             SecretKey key = getOrCreateKey();
@@ -71,6 +84,8 @@ public final class SessionStore {
                     .putString(K_COOKIE_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
                     .putLong(K_SAVED_AT, System.currentTimeMillis())
                     .putBoolean(K_RESTRICTED, restricted)
+                    .putLong(K_EXPIRES_AT, Math.max(0L, expiresAt))
+                    .putBoolean(K_TRUSTED, trusted)
                     .apply();
         } catch (Exception e) {
             // Do not store plaintext cookie if Keystore fails; force re-login.
@@ -82,9 +97,12 @@ public final class SessionStore {
         String encB64 = sessionPrefs.getString(K_COOKIE_ENC, null);
         String ivB64 = sessionPrefs.getString(K_COOKIE_IV, null);
         if (encB64 == null || ivB64 == null) return null;
-        // Server enforces 8h max session lifetime; discard stale local cookie early.
+        // PB-279: the old hardcoded 8 h local discard is gone. Keep the cookie until the
+        // server-reported expiry (trusted phone: 7 days), fallback 7 days from save. The
+        // server stays the authority: a real 401 still clears it.
         long saved = sessionPrefs.getLong(K_SAVED_AT, 0L);
-        if (saved > 0L && System.currentTimeMillis() - saved > 8L * 3600L * 1000L) {
+        long expires = sessionPrefs.getLong(K_EXPIRES_AT, 0L);
+        if (SessionPolicy.isExpired(System.currentTimeMillis(), saved, expires)) {
             clear();
             return null;
         }
@@ -110,6 +128,43 @@ public final class SessionStore {
 
     public synchronized void clear() {
         sessionPrefs.edit().clear().apply();
+    }
+
+    public synchronized boolean hasStoredCookie() {
+        return sessionPrefs.getString(K_COOKIE_ENC, null) != null;
+    }
+
+    /** Effective local expiry (ms) of the stored session, 0 when none. */
+    public synchronized long getExpiresAt() {
+        if (!hasStoredCookie()) return 0L;
+        return SessionPolicy.effectiveExpiry(sessionPrefs.getLong(K_SAVED_AT, 0L),
+                sessionPrefs.getLong(K_EXPIRES_AT, 0L));
+    }
+
+    public synchronized long getServerExpiresAt() {
+        return sessionPrefs.getLong(K_EXPIRES_AT, 0L);
+    }
+
+    public synchronized boolean isTrusted() {
+        return hasStoredCookie() && sessionPrefs.getBoolean(K_TRUSTED, false);
+    }
+
+    /** Updates trust/expiry from /api/settings without touching the encrypted cookie. */
+    public synchronized void setSessionInfo(boolean trusted, long expiresAt) {
+        if (!hasStoredCookie()) return;
+        SharedPreferences.Editor e = sessionPrefs.edit().putBoolean(K_TRUSTED, trusted);
+        if (expiresAt > 0L) e.putLong(K_EXPIRES_AT, expiresAt);
+        e.apply();
+    }
+
+    /** Stable random per-install device id (SecureRandom UUID), created once. Not a secret. */
+    public synchronized String deviceId() {
+        String id = devicePrefs.getString(K_DEVICE_ID, null);
+        if (!SessionPolicy.isValidDeviceId(id)) {
+            id = SessionPolicy.newDeviceId();
+            devicePrefs.edit().putString(K_DEVICE_ID, id).commit();
+        }
+        return id;
     }
 
     // ---- Secret-free widget cache -------------------------------------------

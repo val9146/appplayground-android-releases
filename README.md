@@ -3,7 +3,7 @@
 A 100% native Android client for [appplayground.space](https://appplayground.space): no WebView, no Gradle, no AndroidX. It was built for the Galaxy Z Fold, with a navigation rail when unfolded (≥600dp) and a bottom bar on the cover screen.
 
 - **Package:** `space.appplayground.app`
-- **Current version:** 2.4.0 (versionCode 7), minSdk 26, targetSdk 35, compiled against android-36
+- **Current version:** 2.5.0 (versionCode 8), minSdk 26, targetSdk 35, compiled against android-36
 
 ## What it does
 

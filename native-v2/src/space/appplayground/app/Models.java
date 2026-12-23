@@ -194,6 +194,10 @@ public final class Models {
         public final String passkeyFingerprint;
         public final String sessionMethod;
         public final boolean sessionRestricted;
+        /** PB-279: trusted-device session info and the trusted device list. */
+        public boolean sessionTrusted = false;
+        public long sessionExpiresAt = 0L;
+        public final List<TrustedDevice> trustedDevices = new ArrayList<>();
 
         public SettingsInfo(boolean passwordEnabled, boolean mustChange, String changedAt,
                             int minLength, boolean passkeyEnrolled, String passkeyFingerprint,
@@ -367,8 +371,43 @@ public final class Models {
         }
     }
 
+    public static final class TrustedDevice {
+        public final String deviceId, label, lastSeen, expiresAt;
+        public final boolean current;
+        public TrustedDevice(String deviceId, String label, String lastSeen, String expiresAt, boolean current) {
+            this.deviceId = deviceId;
+            this.label = label;
+            this.lastSeen = lastSeen;
+            this.expiresAt = expiresAt;
+            this.current = current;
+        }
+    }
+
     public static SettingsInfo parseSettings(String json) throws JSONException {
         JSONObject o = new JSONObject(json);
+        JSONObject se = o.optJSONObject("session");
+        SettingsInfo info = parseSettingsBase(o);
+        if (se != null) {
+            info.sessionTrusted = se.optBoolean("trusted", false);
+            info.sessionExpiresAt = SessionPolicy.parseIso(se.optString("expires_at", ""));
+        }
+        JSONArray devs = o.optJSONArray("trusted_devices");
+        if (devs != null) {
+            for (int i = 0; i < devs.length(); i++) {
+                JSONObject d = devs.optJSONObject(i);
+                if (d == null) continue;
+                info.trustedDevices.add(new TrustedDevice(
+                        DisplayText.cleanString(d.optString("device_id", "")),
+                        DisplayText.cleanString(d.optString("label", "Trusted device")),
+                        d.optString("last_seen", ""),
+                        d.optString("expires_at", ""),
+                        d.optBoolean("current", false)));
+            }
+        }
+        return info;
+    }
+
+    private static SettingsInfo parseSettingsBase(JSONObject o) {
         JSONObject pw = o.optJSONObject("password");
         JSONObject pk = o.optJSONObject("passkey");
         JSONObject se = o.optJSONObject("session");

@@ -7,8 +7,8 @@ param(
     [string]$Sdk = "$env:LOCALAPPDATA\Android\Sdk",
     [string]$BuildTools = "36.0.0",
     [string]$Platform = "android-36",
-    [int]$VersionCode = 7,
-    [string]$VersionName = "2.4.0",
+    [int]$VersionCode = 8,
+    [string]$VersionName = "2.5.0",
     [int]$MinSdk = 26,
     [int]$TargetSdk = 35,
     [string]$Keystore = "",
@@ -96,8 +96,10 @@ try {
         New-Item -ItemType Directory -Force $TO | Out-Null
         $S = Join-Path $P 'src\space\appplayground\app'
         Invoke-Tool 'javac' @('-encoding', 'UTF-8', '-nowarn', '-cp', "$T\json.jar", '-d', $TO,
-            "$S\Models.java", "$S\DisplayText.java", "$S\HealthSources.java", "$S\HealthModel.java", "$S\Offers.java", "$S\UpdateChecker.java", "$T\ParserTest.java")
+            "$S\Models.java", "$S\DisplayText.java", "$S\HealthSources.java", "$S\HealthModel.java", "$S\Offers.java", "$S\UpdateChecker.java", "$S\ReportWatch.java", "$S\SessionPolicy.java",
+            "$T\ParserTest.java", "$T\NotifySessionTest.java")
         Invoke-Tool 'java' @('-cp', "$TO;$T\json.jar", 'space.appplayground.app.ParserTest')
+        Invoke-Tool 'java' @('-cp', "$TO;$T\json.jar", 'space.appplayground.app.NotifySessionTest')
     }
 } finally {
     Pop-Location

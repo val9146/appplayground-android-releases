@@ -1,6 +1,7 @@
 package space.appplayground.app;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
@@ -36,6 +37,7 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.Spinner;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -167,6 +169,9 @@ public class MainActivity extends Activity {
         });
         setContentView(rootFrame);
 
+        // PB-279: "New reports" channel + persisted 15-minute background check.
+        try { ReportNotifier.schedule(this); } catch (Exception ignored) {}
+
         captureDeepLink(getIntent());
         bootstrapSession();
     }
@@ -206,10 +211,39 @@ public class MainActivity extends Activity {
                         }
                     });
                 } catch (ApiClient.ApiException e) {
-                    if (e.status == 401) ui.post(this::forceSignOutLocal);
+                    if (SessionPolicy.shouldClearOn(e.status)) ui.post(this::forceSignOutLocal);
                 } catch (Exception ignored) {}
+                runReportCheck();
             });
         }
+    }
+
+    /** PB-279: same new-report check as the background job (call off the main thread). */
+    private void runReportCheck() {
+        try {
+            String open = currentTab == Tab.REPORTS ? activeLane : null;
+            ReportNotifier.check(getApplicationContext(), isForeground ? open : null);
+        } catch (Exception ignored) {}
+    }
+
+    /** PB-279: Android 13+ notification permission, asked once after sign-in. */
+    private void maybeAskNotificationPermission() {
+        if (Build.VERSION.SDK_INT < 33 || ReportNotifier.hasPermission(this)
+                || ReportNotifier.permissionAsked(this) || !ReportNotifier.isEnabled(this)) return;
+        ReportNotifier.markPermissionAsked(this);
+        try {
+            requestPermissions(new String[]{ReportNotifier.PERM}, REQ_NOTIFICATIONS);
+        } catch (Exception ignored) {}
+    }
+
+    private static final int REQ_NOTIFICATIONS = 2790;
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_NOTIFICATIONS) return;
+        ReportNotifier.schedule(this);
+        if (signedIn && currentTab == Tab.SETTINGS) renderCurrent();
     }
 
     @Override
@@ -270,11 +304,11 @@ public class MainActivity extends Activity {
         ticker.scheduleAtFixedRate(() -> {
             if (!isForeground || !signedIn) return;
             long now = System.currentTimeMillis();
-            if (now - lastUserTouchMs >= 580_000L) {
-                // Idle near server 10-min limit -> refresh touch if user was active recently
-                return;
-            }
-            if (lastUserTouchMs > lastTouchSentMs) {
+            boolean idle = now - lastUserTouchMs >= 580_000L;
+            // Untrusted (legacy) sessions: stop near the server's 10-min idle limit.
+            // PB-279 trusted phone: no idle expiry, so keep refreshing (GETs never extend it).
+            if (idle && !store.isTrusted()) return;
+            if (!idle && lastUserTouchMs > lastTouchSentMs) {
                 lastTouchSentMs = now;
                 try { api.touchSession(); } catch (ApiClient.ApiException e) {
                     if (e.status == 401) { ui.post(this::forceSignOutLocal); return; }
@@ -362,6 +396,7 @@ public class MainActivity extends Activity {
                     rebuildShell();
                     if (pendingDeepLink != null) handlePendingDeepLink();
                     else renderCurrent();
+                    maybeAskNotificationPermission();
                 });
             } catch (ApiClient.ApiException e) {
                 if (e.status == 403 && e.getMessage().contains("Password change")) {
@@ -372,18 +407,57 @@ public class MainActivity extends Activity {
                         rebuildShell();
                         renderCurrent();
                     });
-                } else {
+                } else if (SessionPolicy.shouldClearOn(e.status) || !api.hasCookie()) {
+                    // Only a real 401 (expired / revoked) signs out.
                     store.clear();
                     ui.post(() -> renderLogin(null));
+                } else {
+                    // PB-279: 5xx / 502 while the server restarts must NOT drop the cookie.
+                    ui.post(() -> renderOffline("App Playground is not reachable right now (HTTP " + e.status + ")."));
                 }
             } catch (Exception e) {
-                ui.post(() -> renderLogin("Network unavailable. Check connection and sign in."));
+                // Network error: keep the stored session and offer a retry.
+                ui.post(() -> renderOffline("Network unavailable. Check your connection."));
             }
         });
     }
 
+    /** PB-279: startup could not reach the server; the stored session is kept. */
+    private void renderOffline(String message) {
+        rootFrame.removeAllViews();
+        LinearLayout ll = new LinearLayout(this);
+        ll.setOrientation(LinearLayout.VERTICAL);
+        ll.setGravity(Gravity.CENTER);
+        ll.setBackgroundColor(UiKit.NAVY);
+        int pad = UiKit.dp(this, 28);
+        ll.setPadding(pad, pad, pad, pad);
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.ic_apg_mark);
+        ll.addView(logo, new LinearLayout.LayoutParams(UiKit.dp(this, 64), UiKit.dp(this, 64)));
+        TextView msg = new TextView(this);
+        msg.setText(message + "\nYou are still signed in.");
+        msg.setTextColor(Color.WHITE);
+        msg.setGravity(Gravity.CENTER);
+        msg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        LinearLayout.LayoutParams mlp = UiKit.matchWrap(UiKit.dp(this, 18));
+        ll.addView(msg, mlp);
+        Button retry = UiKit.limeButton(this, "Retry");
+        retry.setOnClickListener(v -> bootstrapSession());
+        LinearLayout.LayoutParams rlp = UiKit.matchWrap(UiKit.dp(this, 18));
+        rlp.height = UiKit.dp(this, 48);
+        ll.addView(retry, rlp);
+        Button signIn = UiKit.outlineButton(this, "Sign in again");
+        signIn.setOnClickListener(v -> renderLogin(null));
+        LinearLayout.LayoutParams slp = UiKit.matchWrap(UiKit.dp(this, 10));
+        ll.addView(signIn, slp);
+        rootFrame.addView(ll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        applyShellInsets();
+    }
+
     private void forceSignOutLocal() {
         store.clear();
+        settingsInfo = null;
         signedIn = false;
         restricted = false;
         lanesState = null;
@@ -583,11 +657,15 @@ public class MainActivity extends Activity {
                             signedIn = true;
                             restricted = false;
                             lanesState = state;
+                            settingsInfo = null;
                             WidgetHelper.refreshAll(MainActivity.this);
                             rebuildShell();
                             if (pendingDeepLink != null) handlePendingDeepLink();
                             else renderCurrent();
+                            maybeAskNotificationPermission();
                         });
+                        // Seed / check new-report state for this signed-in session.
+                        runReportCheck();
                     }
                 } catch (Exception ex) {
                     ui.post(() -> {
@@ -1124,6 +1202,11 @@ public class MainActivity extends Activity {
     // ---- REPORT DETAIL SCREEN (ALL LANES) -----------------------------------
 
     private void openLane(String laneId) {
+        // PB-279: opening a lane clears it from the new-report badge / notification.
+        final String opened = laneId;
+        bg.execute(() -> {
+            try { ReportNotifier.clearLane(getApplicationContext(), opened); } catch (Exception ignored) {}
+        });
         currentTab = Tab.REPORTS;
         activeLane = laneId;
         selectedRow = null;
@@ -1880,7 +1963,7 @@ public class MainActivity extends Activity {
         statusCard.addView(UiKit.h2(this, "Connection"));
         UiKit.addGap(this, statusCard, 6);
         statusCard.addView(GenericRenderer.kvRow(this, "Server", "url", Models.ORIGIN));
-        statusCard.addView(GenericRenderer.kvRow(this, "Session", "session", "Active (Keystore AES-256-GCM)"),
+        statusCard.addView(GenericRenderer.kvRow(this, "Session", "session", sessionSummary()),
                 UiKit.matchWrap(UiKit.dp(this, 4)));
         statusCard.addView(GenericRenderer.kvRow(this, "Engine", "engine", "100% Native Android (no WebView)"),
                 UiKit.matchWrap(UiKit.dp(this, 4)));
@@ -1908,6 +1991,12 @@ public class MainActivity extends Activity {
         actRow.addView(signOut, slp);
         statusCard.addView(actRow);
         body.addView(statusCard, UiKit.matchWrap(UiKit.dp(this, 12)));
+
+        // PB-279: trusted phone + devices, and new-report notifications.
+        if (!restricted) {
+            body.addView(buildDevicesCard(), UiKit.matchWrap(UiKit.dp(this, 12)));
+            body.addView(buildNotificationsCard(), UiKit.matchWrap(UiKit.dp(this, 12)));
+        }
 
         // App Updates card (GitHub Releases)
         body.addView(buildUpdatesCard(), UiKit.matchWrap(UiKit.dp(this, 12)));
@@ -1990,10 +2079,12 @@ public class MainActivity extends Activity {
             bg.execute(() -> {
                 try {
                     Models.SettingsInfo info = api.getSettings();
+                    if (info != null) store.setSessionInfo(info.sessionTrusted, info.sessionExpiresAt);
                     ui.post(() -> {
                         settingsFetchInFlight = false;
                         settingsInfo = info;
                         if (info == null || isFinishing()) return;
+                        paintDevices();
                         boolean settingsVisible = restricted || currentTab == Tab.SETTINGS;
                         if (settingsVisible && liveStatusCard.isAttachedToWindow()
                                 && liveStatusCard.getChildCount() >= SETTINGS_PASSKEY_ROW_INDEX) {
@@ -2012,6 +2103,164 @@ public class MainActivity extends Activity {
                 }
             });
         }
+    }
+
+    // ---- PB-279: trusted phone, devices and notifications ----------------------
+
+    private LinearLayout devicesBody = null;
+
+    private static String fmtWhen(long ms) {
+        if (ms <= 0L) return "unknown";
+        return new java.text.SimpleDateFormat("EEE, MMM d, h:mm a", Locale.US).format(new java.util.Date(ms));
+    }
+
+    private String sessionSummary() {
+        if (store.isTrusted()) {
+            return "Trusted phone · signed in until " + fmtWhen(store.getExpiresAt());
+        }
+        return "Active (Keystore AES-256-GCM)";
+    }
+
+    private View buildDevicesCard() {
+        LinearLayout card = UiKit.card(this, 14);
+        card.addView(UiKit.h2(this, "Devices"));
+        card.addView(UiKit.muted(this, "This phone stays signed in for 7 days after each sign-in, even when idle or after the server restarts."));
+        devicesBody = new LinearLayout(this);
+        devicesBody.setOrientation(LinearLayout.VERTICAL);
+        card.addView(devicesBody, UiKit.matchWrap(UiKit.dp(this, 8)));
+        paintDevices();
+        UiKit.addGap(this, card, 10);
+        Button revoke = UiKit.outlineButton(this, "Sign out all devices");
+        revoke.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle("Sign out all devices?")
+                .setMessage("Every other phone, tablet and browser session is signed out. This phone stays signed in.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Sign out all", (d, w) -> revokeAllDevices(revoke))
+                .show());
+        card.addView(revoke, UiKit.matchWrap(0));
+        return card;
+    }
+
+    private void paintDevices() {
+        final LinearLayout b = devicesBody;
+        if (b == null || !b.isAttachedToWindow() && b.getParent() == null) return;
+        b.removeAllViews();
+        long until = store.getExpiresAt();
+        if (store.isTrusted()) {
+            b.addView(GenericRenderer.kvRow(this, "This phone", "this_phone", "Trusted · signed in until " + fmtWhen(until)));
+        } else {
+            b.addView(GenericRenderer.kvRow(this, "This phone", "this_phone",
+                    "Not trusted yet · sign out and sign in again to stay signed in for 7 days"));
+        }
+        Models.SettingsInfo info = settingsInfo;
+        if (info == null) {
+            b.addView(UiKit.muted(this, "Loading trusted devices…"), UiKit.matchWrap(UiKit.dp(this, 4)));
+            return;
+        }
+        if (info.trustedDevices.isEmpty()) {
+            b.addView(UiKit.muted(this, "No trusted devices."), UiKit.matchWrap(UiKit.dp(this, 4)));
+            return;
+        }
+        for (Models.TrustedDevice d : info.trustedDevices) {
+            String label = (d.label == null || d.label.isEmpty() ? "Trusted device" : d.label) + (d.current ? " (this phone)" : "");
+            String detail = "Last seen " + fmtWhen(SessionPolicy.parseIso(d.lastSeen))
+                    + " · until " + fmtWhen(SessionPolicy.parseIso(d.expiresAt));
+            b.addView(GenericRenderer.kvRow(this, label, "device", detail), UiKit.matchWrap(UiKit.dp(this, 4)));
+        }
+    }
+
+    private void revokeAllDevices(final Button btn) {
+        btn.setEnabled(false);
+        bg.execute(() -> {
+            try {
+                int n = api.revokeAllDevices();
+                Models.SettingsInfo info = api.getSettings();
+                ui.post(() -> {
+                    settingsInfo = info;
+                    btn.setEnabled(true);
+                    paintDevices();
+                    toast(n == 1 ? "Signed out 1 other session" : "Signed out " + n + " other sessions");
+                });
+            } catch (ApiClient.ApiException e) {
+                if (SessionPolicy.shouldClearOn(e.status)) ui.post(this::forceSignOutLocal);
+                else ui.post(() -> { btn.setEnabled(true); toast(e.getMessage()); });
+            } catch (Exception e) {
+                ui.post(() -> { btn.setEnabled(true); toast("Could not sign out other devices"); });
+            }
+        });
+    }
+
+    private View buildNotificationsCard() {
+        LinearLayout card = UiKit.card(this, 14);
+        card.addView(UiKit.h2(this, "Notifications"));
+        card.addView(UiKit.muted(this, "Notify me when a new report or revision arrives. The app icon badge counts lanes with a new report you have not opened."));
+        UiKit.addGap(this, card, 8);
+
+        Switch toggle = new Switch(this);
+        toggle.setText("New-report notifications");
+        toggle.setTextColor(UiKit.TEXT);
+        toggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        toggle.setChecked(ReportNotifier.isEnabled(this));
+        toggle.setOnCheckedChangeListener((v, on) -> {
+            ReportNotifier.setEnabled(this, on);
+            if (on) {
+                maybeAskNotificationPermission();
+                bg.execute(this::runReportCheck);
+            }
+            renderCurrent();
+        });
+        card.addView(toggle, UiKit.matchWrap(0));
+
+        boolean perm = ReportNotifier.hasPermission(this);
+        boolean can = ReportNotifier.canPost(this);
+        String status = can ? "Allowed"
+                : !perm ? (ReportNotifier.permissionAsked(this) ? "Denied" : "Not requested yet")
+                : "Blocked in system settings";
+        card.addView(GenericRenderer.kvRow(this, "Permission", "permission", status), UiKit.matchWrap(UiKit.dp(this, 6)));
+        int badge = ReportNotifier.badgeCount(this);
+        card.addView(GenericRenderer.kvRow(this, "Unopened lanes", "badge", badge == 0 ? "None" : String.valueOf(badge)),
+                UiKit.matchWrap(UiKit.dp(this, 4)));
+        long last = ReportNotifier.lastCheck(this);
+        String lr = ReportNotifier.lastResult(this);
+        card.addView(GenericRenderer.kvRow(this, "Last check", "last_check",
+                last == 0L ? "Not yet" : fmtWhen(last) + ("ok".equals(lr) ? "" : " (" + lr + ")")),
+                UiKit.matchWrap(UiKit.dp(this, 4)));
+
+        UiKit.addGap(this, card, 10);
+        LinearLayout row = UiKit.gridRow(this, 8);
+        if (!can) {
+            Button fix = UiKit.limeButton(this,
+                    !perm && Build.VERSION.SDK_INT >= 33 && !ReportNotifier.permissionAsked(this)
+                            ? "Allow notifications" : "Open notification settings");
+            fix.setOnClickListener(v -> {
+                if (!ReportNotifier.hasPermission(this) && Build.VERSION.SDK_INT >= 33
+                        && (!ReportNotifier.permissionAsked(this)
+                            || shouldShowRequestPermissionRationale(ReportNotifier.PERM))) {
+                    ReportNotifier.markPermissionAsked(this);
+                    requestPermissions(new String[]{ReportNotifier.PERM}, REQ_NOTIFICATIONS);
+                } else {
+                    try { startActivity(ReportNotifier.systemSettingsIntent(this)); }
+                    catch (ActivityNotFoundException e) { toast("Open Settings > Apps > App Playground > Notifications"); }
+                }
+            });
+            row.addView(fix, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        Button test = UiKit.outlineButton(this, "Send test notification");
+        test.setOnClickListener(v -> {
+            if (ReportNotifier.postTest(this)) toast("Test notification sent. Check the bar and the app icon badge.");
+            else toast("Notifications are blocked. Allow them first.");
+        });
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        if (!can) tlp.leftMargin = UiKit.dp(this, 8);
+        row.addView(test, tlp);
+        card.addView(row);
+        if (can) {
+            UiKit.addGap(this, card, 6);
+            TextView hint = UiKit.muted(this, "No badge on the icon? Turn on Settings > Notifications > App icon badges.");
+            hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            card.addView(hint);
+        }
+        return card;
     }
 
     /** Connection card children: h2, gap, Server, Session, Engine -> Passkey goes at index 5. */

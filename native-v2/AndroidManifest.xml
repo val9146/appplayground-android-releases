@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="space.appplayground.app"
-    android:versionCode="7"
-    android:versionName="2.4.0">
+    android:versionCode="8"
+    android:versionName="2.5.0">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
 
@@ -10,6 +10,10 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- PB-279: new-report notifications (Android 13+ runtime permission) and a
+         persisted periodic JobScheduler check that survives reboots. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
@@ -74,6 +78,21 @@
             android:authorities="space.appplayground.app.apkprovider"
             android:exported="false"
             android:grantUriPermissions="true" />
+
+        <!-- PB-279: periodic new-report check (JobScheduler, 15 min). -->
+        <service
+            android:name="space.appplayground.app.ReportCheckJob"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="false" />
+
+        <receiver
+            android:name="space.appplayground.app.BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <receiver
             android:name="space.appplayground.app.HubWidgetProvider"
