@@ -274,7 +274,7 @@ public class MainActivity extends Activity {
             rebuildShell();
             renderCurrent();
         } else {
-            renderLogin(null);
+            renderLogin(null, false);
         }
     }
 
@@ -380,7 +380,8 @@ public class MainActivity extends Activity {
 
     private void bootstrapSession() {
         if (!api.hasCookie()) {
-            renderLogin(null);
+            // PB-279 v2.5.1: no (or a locally expired) session: offer biometrics first.
+            renderLogin(null, true);
             return;
         }
         renderSplash();
@@ -408,9 +409,11 @@ public class MainActivity extends Activity {
                         renderCurrent();
                     });
                 } else if (SessionPolicy.shouldClearOn(e.status) || !api.hasCookie()) {
-                    // Only a real 401 (expired / revoked) signs out.
+                    // Only a real 401 (expired / revoked) signs out. PB-279 v2.5.1: the
+                    // login screen then offers "Sign in with Biometrics" (auto-prompt once).
                     store.clear();
-                    ui.post(() -> renderLogin(null));
+                    ui.post(() -> renderLogin(BiometricAuth.isEnrolled(MainActivity.this)
+                            ? "Your session ended. Sign in with biometrics or your password." : null, true));
                 } else {
                     // PB-279: 5xx / 502 while the server restarts must NOT drop the cookie.
                     ui.post(() -> renderOffline("App Playground is not reachable right now (HTTP " + e.status + ")."));
@@ -447,7 +450,7 @@ public class MainActivity extends Activity {
         rlp.height = UiKit.dp(this, 48);
         ll.addView(retry, rlp);
         Button signIn = UiKit.outlineButton(this, "Sign in again");
-        signIn.setOnClickListener(v -> renderLogin(null));
+        signIn.setOnClickListener(v -> renderLogin(null, false));
         LinearLayout.LayoutParams slp = UiKit.matchWrap(UiKit.dp(this, 10));
         ll.addView(signIn, slp);
         rootFrame.addView(ll, new FrameLayout.LayoutParams(
@@ -470,7 +473,17 @@ public class MainActivity extends Activity {
         settleStates = new HashMap<>();
         settleBusy = 0;
         hideUndoBar();
-        renderLogin("Session expired. Please sign in again.");
+        renderLogin("Session expired. Please sign in again.", true);
+    }
+
+    /**
+     * PB-279 v2.5.1: manual Sign Out / Lock. The biometric enrollment is kept so the
+     * login screen shows "Sign in with Biometrics", but it does not auto-prompt.
+     */
+    private void signOutLocalManual() {
+        bioAutoPrompted = true; // suppress the auto-prompt in forceSignOutLocal()
+        forceSignOutLocal();
+        renderLogin(null, false);
     }
 
     private void renderSplash() {
@@ -493,7 +506,24 @@ public class MainActivity extends Activity {
     }
 
     private void renderLogin(String initialError) {
+        renderLogin(initialError, false);
+    }
+
+    // ---- PB-279 v2.5.1: biometric sign-in state ------------------------------
+    private boolean bioAutoPrompted = false;   // auto-prompt at most once per app launch
+    private boolean bioPromptActive = false;
+    private TextView loginErrTv = null;
+    private Button loginBioBtn = null;
+    private EditText loginPwEt = null;
+
+    /**
+     * @param sessionExpired true when shown because there is no valid session (app start
+     *                       without a session, server 401): auto-prompts biometrics once.
+     */
+    private void renderLogin(String initialError, boolean sessionExpired) {
         rootFrame.removeAllViews();
+        final BiometricPolicy.Availability bioAvail = BiometricAuth.availability(this);
+        final boolean bioEnrolled = BiometricAuth.isEnrolled(this);
         ScrollView sv = new ScrollView(this);
         sv.setFillViewport(true);
         sv.setBackgroundColor(UiKit.NAVY);
@@ -539,6 +569,22 @@ public class MainActivity extends Activity {
         heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         heading.setPadding(0, UiKit.dp(this, 4), 0, 0);
         card.addView(heading);
+
+        // PB-279 v2.5.1: "Sign in with Biometrics" when this phone is enrolled.
+        loginBioBtn = null;
+        if (BiometricPolicy.showLoginButton(bioAvail, bioEnrolled)) {
+            UiKit.addGap(this, card, 16);
+            Button bioBtn = UiKit.limeButton(this, "Sign in with Biometrics");
+            bioBtn.setOnClickListener(v -> startBiometricLogin());
+            LinearLayout.LayoutParams bblp = UiKit.matchWrap(0);
+            bblp.height = UiKit.dp(this, 52);
+            card.addView(bioBtn, bblp);
+            loginBioBtn = bioBtn;
+            TextView or = UiKit.muted(this, "Fingerprint / face · or use your password below");
+            or.setGravity(Gravity.CENTER_HORIZONTAL);
+            or.setPadding(0, UiKit.dp(this, 6), 0, 0);
+            card.addView(or, UiKit.matchWrap(0));
+        }
 
         UiKit.addGap(this, card, 16);
         card.addView(UiKit.eyebrow(this, "Password", UiKit.MUTED));
@@ -639,34 +685,11 @@ public class MainActivity extends Activity {
             bg.execute(() -> {
                 try {
                     Models.LoginResult lr = api.loginPassword(pwd);
-                    if (lr.mustChange) {
-                        ui.post(() -> {
-                            commitAutofill();
-                            pwEt.setText("");
-                            signedIn = true;
-                            restricted = true;
-                            currentTab = Tab.SETTINGS;
-                            rebuildShell();
-                            renderCurrent();
-                        });
-                    } else {
-                        Models.LanesState state = api.getLanes();
-                        ui.post(() -> {
-                            commitAutofill();
-                            pwEt.setText("");
-                            signedIn = true;
-                            restricted = false;
-                            lanesState = state;
-                            settingsInfo = null;
-                            WidgetHelper.refreshAll(MainActivity.this);
-                            rebuildShell();
-                            if (pendingDeepLink != null) handlePendingDeepLink();
-                            else renderCurrent();
-                            maybeAskNotificationPermission();
-                        });
-                        // Seed / check new-report state for this signed-in session.
-                        runReportCheck();
-                    }
+                    ui.post(() -> {
+                        commitAutofill();
+                        pwEt.setText("");
+                    });
+                    completeSignIn(lr, true);
                 } catch (Exception ex) {
                     ui.post(() -> {
                         pwEt.setText("");
@@ -693,6 +716,282 @@ public class MainActivity extends Activity {
         rootFrame.addView(sv, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         applyShellInsets();
+
+        loginErrTv = errTv;
+        loginPwEt = pwEt;
+        if (BiometricPolicy.shouldAutoPrompt(sessionExpired, bioAvail, bioEnrolled, bioAutoPrompted)) {
+            bioAutoPrompted = true;
+            ui.postDelayed(() -> {
+                if (!signedIn && !isFinishing() && loginBioBtn != null) startBiometricLogin();
+            }, 350);
+        }
+    }
+
+    /**
+     * Runs on a background thread after a successful password or biometric sign-in:
+     * loads lanes and enters the app exactly like the v2.5.0 password path.
+     */
+    private void completeSignIn(Models.LoginResult lr, boolean viaPassword) throws java.io.IOException {
+        if (lr.mustChange) {
+            ui.post(() -> {
+                signedIn = true;
+                restricted = true;
+                currentTab = Tab.SETTINGS;
+                rebuildShell();
+                renderCurrent();
+            });
+            return;
+        }
+        Models.LanesState state = api.getLanes();
+        ui.post(() -> {
+            signedIn = true;
+            restricted = false;
+            lanesState = state;
+            settingsInfo = null;
+            WidgetHelper.refreshAll(MainActivity.this);
+            rebuildShell();
+            if (pendingDeepLink != null) handlePendingDeepLink();
+            else renderCurrent();
+            // Offer biometrics once after a password sign-in; otherwise (or after
+            // the offer is answered) ask for the notification permission.
+            if (!(viaPassword && maybeOfferBiometric())) maybeAskNotificationPermission();
+        });
+        // Seed / check new-report state for this signed-in session.
+        runReportCheck();
+    }
+
+    private void showLoginError(String msg) {
+        if (loginErrTv == null || msg == null || msg.isEmpty()) return;
+        loginErrTv.setText(msg);
+        loginErrTv.setVisibility(View.VISIBLE);
+    }
+
+    private void setBioBusy(boolean busy) {
+        if (loginBioBtn == null) return;
+        loginBioBtn.setEnabled(!busy);
+        loginBioBtn.setText(busy ? "Signing in…" : "Sign in with Biometrics");
+    }
+
+    /** Drops the local enrollment and redraws the login screen with a message. */
+    private void dropBiometricAndShow(String msg) {
+        BiometricAuth.clear(this);
+        if (!signedIn) renderLogin(msg, false);
+        else toast(msg);
+    }
+
+    /** PB-279 v2.5.1: biometric prompt -> decrypt refresh token -> POST /auth/biometric. */
+    private void startBiometricLogin() {
+        if (bioPromptActive || signedIn) return;
+        final javax.crypto.Cipher cipher;
+        try {
+            cipher = BiometricAuth.decryptCipher(this);
+        } catch (Exception e) {
+            if (BiometricAuth.isInvalidatedKey(e) || e instanceof IllegalStateException) {
+                dropBiometricAndShow(BiometricPolicy.KEY_INVALIDATED_MESSAGE);
+            } else {
+                showLoginError("Biometrics are unavailable right now. Use your password.");
+            }
+            return;
+        }
+        bioPromptActive = true;
+        BiometricAuth.prompt(this, "Sign in to App Playground", "Use your fingerprint or face", cipher,
+                new BiometricAuth.Callback() {
+                    @Override
+                    public void onAuthenticated(javax.crypto.Cipher authorized) {
+                        bioPromptActive = false;
+                        setBioBusy(true);
+                        bg.execute(() -> {
+                            String token;
+                            try {
+                                token = BiometricAuth.readToken(MainActivity.this, authorized);
+                            } catch (Exception e) {
+                                ui.post(() -> dropBiometricAndShow(BiometricPolicy.KEY_INVALIDATED_MESSAGE));
+                                return;
+                            }
+                            try {
+                                Models.LoginResult lr = api.loginBiometric(token);
+                                token = null;
+                                completeSignIn(lr, false);
+                            } catch (ApiClient.ApiException e) {
+                                final int st = e.status;
+                                final String msg = e.getMessage();
+                                ui.post(() -> {
+                                    setBioBusy(false);
+                                    if (BiometricPolicy.onServerStatus(st) == BiometricPolicy.ServerAction.CLEAR_ENROLLMENT) {
+                                        dropBiometricAndShow(BiometricPolicy.serverMessage(st));
+                                    } else {
+                                        showLoginError(msg == null || msg.isEmpty() ? BiometricPolicy.serverMessage(st) : msg);
+                                    }
+                                });
+                            } catch (Exception e) {
+                                ui.post(() -> {
+                                    setBioBusy(false);
+                                    showLoginError(BiometricPolicy.serverMessage(503));
+                                });
+                            }
+                        });
+                    }
+
+                    @Override
+                    public void onError(int code, String message) {
+                        bioPromptActive = false;
+                        switch (BiometricPolicy.onPromptError(code)) {
+                            case CLEAR_ENROLLMENT:
+                                dropBiometricAndShow(message);
+                                break;
+                            case SHOW_MESSAGE:
+                                showLoginError(message);
+                                break;
+                            default:
+                                // Cancelled / "Use password": quietly fall back to the password field.
+                                if (loginPwEt != null) loginPwEt.requestFocus();
+                        }
+                    }
+                });
+    }
+
+    /** After a password sign-in: offer biometric sign-in once. Returns true when shown. */
+    private boolean maybeOfferBiometric() {
+        if (!BiometricPolicy.shouldOfferEnrollment(BiometricAuth.availability(this), BiometricAuth.isEnrolled(this),
+                BiometricAuth.wasOffered(this), store.isTrusted(), restricted)) return false;
+        BiometricAuth.markOffered(this);
+        try {
+            new AlertDialog.Builder(this)
+                    .setTitle("Use fingerprint / face to sign in next time?")
+                    .setMessage("When your 7-day session ends, sign back in with your phone's biometrics instead of typing your password. "
+                            + "Your password is never stored on this phone. You can turn this off in Settings.")
+                    .setNegativeButton("Not now", (d, w) -> maybeAskNotificationPermission())
+                    .setOnCancelListener(d -> maybeAskNotificationPermission())
+                    .setPositiveButton("Use biometrics", (d, w) -> startBiometricEnrollment(this::maybeAskNotificationPermission))
+                    .show();
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * PB-279 v2.5.1: enable biometric sign-in for this trusted phone. A fresh
+     * biometric-bound Keystore key is created, the biometric prompt authorizes its
+     * ENCRYPT cipher, then the server issues the refresh token (returned once) and it
+     * is encrypted and stored. Any failure leaves nothing enrolled.
+     */
+    private void startBiometricEnrollment(final Runnable done) {
+        final javax.crypto.Cipher cipher;
+        try {
+            cipher = BiometricAuth.newEncryptCipher();
+        } catch (Exception e) {
+            BiometricAuth.clear(this);
+            toast("Biometric sign-in needs a fingerprint (or strong face unlock) enrolled on this phone.");
+            if (signedIn && currentTab == Tab.SETTINGS) renderCurrent(); // reset the switch
+            if (done != null) done.run();
+            return;
+        }
+        BiometricAuth.prompt(this, "Turn on biometric sign-in", "Confirm with your fingerprint or face", cipher,
+                new BiometricAuth.Callback() {
+                    @Override
+                    public void onAuthenticated(javax.crypto.Cipher authorized) {
+                        bg.execute(() -> {
+                            boolean ok = false;
+                            String err = "Could not turn on biometric sign-in.";
+                            boolean signOut = false;
+                            try {
+                                String token = api.enrollBiometric();
+                                try {
+                                    BiometricAuth.storeToken(MainActivity.this, authorized, token);
+                                    ok = true;
+                                } catch (Exception e) {
+                                    try { api.disableBiometric(); } catch (Exception ignored) {}
+                                }
+                                token = null;
+                            } catch (ApiClient.ApiException e) {
+                                if (e.status == 401) signOut = true;
+                                else if (e.getMessage() != null) err = e.getMessage();
+                            } catch (Exception e) {
+                                err = "App Playground is not reachable right now.";
+                            }
+                            if (!ok) BiometricAuth.clear(MainActivity.this);
+                            final boolean fOk = ok, fOut = signOut;
+                            final String fErr = err;
+                            ui.post(() -> {
+                                if (fOut) { forceSignOutLocal(); return; }
+                                toast(fOk ? "Biometric sign-in is on" : fErr);
+                                settingsInfo = null;
+                                if (signedIn && currentTab == Tab.SETTINGS) renderCurrent();
+                                if (done != null) done.run();
+                            });
+                        });
+                    }
+
+                    @Override
+                    public void onError(int code, String message) {
+                        BiometricAuth.clear(MainActivity.this);
+                        if (message != null && !message.isEmpty()) toast(message);
+                        if (signedIn && currentTab == Tab.SETTINGS) renderCurrent();
+                        if (done != null) done.run();
+                    }
+                });
+    }
+
+    /** PB-279 v2.5.1: turn biometric sign-in off (server revoke + local key/token removal). */
+    private void disableBiometric() {
+        bg.execute(() -> {
+            boolean serverOk = true, expired = false;
+            try {
+                api.disableBiometric();
+            } catch (ApiClient.ApiException e) {
+                serverOk = e.status == 409; // untrusted session: nothing to revoke server-side
+                expired = e.status == 401;
+            } catch (Exception e) {
+                serverOk = false;
+            }
+            BiometricAuth.clear(MainActivity.this);
+            final boolean fOk = serverOk;
+            if (expired) {
+                ui.post(this::forceSignOutLocal);
+                return;
+            }
+            ui.post(() -> {
+                toast(fOk ? "Biometric sign-in is off" : "Biometric sign-in is off on this phone");
+                settingsInfo = null;
+                if (signedIn && currentTab == Tab.SETTINGS) renderCurrent();
+            });
+        });
+    }
+
+    private View buildBiometricCard(BiometricPolicy.Availability avail) {
+        LinearLayout card = UiKit.card(this, 14);
+        card.addView(UiKit.h2(this, "Biometric sign-in"));
+        card.addView(UiKit.muted(this, "Sign back in with your fingerprint or face when your 7-day session ends. "
+                + "Your password is never stored: a device-bound token is encrypted with a key that only unlocks after a biometric check."));
+        UiKit.addGap(this, card, 8);
+        final boolean enrolled = BiometricAuth.isEnrolled(this);
+        Switch toggle = new Switch(this);
+        toggle.setText("Sign in with biometrics");
+        toggle.setTextColor(UiKit.TEXT);
+        toggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        toggle.setChecked(enrolled);
+        boolean canEnable = avail == BiometricPolicy.Availability.AVAILABLE && store.isTrusted();
+        toggle.setEnabled(enrolled || canEnable);
+        toggle.setOnCheckedChangeListener((v, on) -> {
+            v.setEnabled(false);
+            if (on) startBiometricEnrollment(null);
+            else disableBiometric();
+        });
+        card.addView(toggle, UiKit.matchWrap(0));
+        String status = enrolled
+                ? "On · since " + fmtWhen(BiometricAuth.enrolledAt(this))
+                : BiometricPolicy.availabilityText(avail);
+        card.addView(GenericRenderer.kvRow(this, "Status", "biometric", status), UiKit.matchWrap(UiKit.dp(this, 6)));
+        if (!enrolled && avail == BiometricPolicy.Availability.AVAILABLE && !store.isTrusted()) {
+            card.addView(UiKit.muted(this, "Sign out and sign in with your password first so this phone is trusted."),
+                    UiKit.matchWrap(UiKit.dp(this, 4)));
+        }
+        if (!enrolled && avail == BiometricPolicy.Availability.NOT_ENROLLED) {
+            card.addView(UiKit.muted(this, "Add a fingerprint in your phone's Settings > Security, then come back here."),
+                    UiKit.matchWrap(UiKit.dp(this, 4)));
+        }
+        return card;
     }
 
     // ---- Android Autofill (1Password etc.) -----------------------------------
@@ -1984,7 +2283,7 @@ public class MainActivity extends Activity {
         Button signOut = UiKit.primaryButton(this, "Sign Out / Lock");
         signOut.setOnClickListener(v -> bg.execute(() -> {
             api.lock();
-            ui.post(this::forceSignOutLocal);
+            ui.post(this::signOutLocalManual);
         }));
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         slp.leftMargin = UiKit.dp(this, 8);
@@ -1994,6 +2293,11 @@ public class MainActivity extends Activity {
 
         // PB-279: trusted phone + devices, and new-report notifications.
         if (!restricted) {
+            // PB-279 v2.5.1: hidden on API 26-27 and on phones without biometric hardware.
+            BiometricPolicy.Availability bioAvail = BiometricAuth.availability(this);
+            if (BiometricPolicy.showSettingsCard(bioAvail) || BiometricAuth.isEnrolled(this)) {
+                body.addView(buildBiometricCard(bioAvail), UiKit.matchWrap(UiKit.dp(this, 12)));
+            }
             body.addView(buildDevicesCard(), UiKit.matchWrap(UiKit.dp(this, 12)));
             body.addView(buildNotificationsCard(), UiKit.matchWrap(UiKit.dp(this, 12)));
         }
@@ -2035,6 +2339,10 @@ public class MainActivity extends Activity {
             bg.execute(() -> {
                 try {
                     api.changePassword(c, n, cf);
+                    // PB-279 v2.5.1: the server revoked every biometric token.
+                    final boolean hadBio = BiometricAuth.isEnrolled(MainActivity.this);
+                    BiometricAuth.clear(MainActivity.this);
+                    settingsInfo = null;
                     if (restricted) {
                         Models.LanesState s = api.getLanes();
                         ui.post(() -> {
@@ -2049,7 +2357,8 @@ public class MainActivity extends Activity {
                         ui.post(() -> {
                             curEt.setText(""); newEt.setText(""); cfmEt.setText("");
                             note.setTextColor(UiKit.GOOD_FG);
-                            note.setText("Password changed. Other sessions were signed out.");
+                            note.setText("Password changed. Other sessions were signed out."
+                                    + (hadBio ? " Biometric sign-in was turned off; turn it on again above." : ""));
                             chgBtn.setEnabled(true);
                         });
                     }
@@ -2078,12 +2387,26 @@ public class MainActivity extends Activity {
             final LinearLayout liveStatusCard = statusCard;
             bg.execute(() -> {
                 try {
+                    final long fetchStartedAt = System.currentTimeMillis();
                     Models.SettingsInfo info = api.getSettings();
                     if (info != null) store.setSessionInfo(info.sessionTrusted, info.sessionExpiresAt);
+                    // PB-279 v2.5.1: revoked elsewhere (password change / sign out all
+                    // devices on another device)? Drop the now useless local token.
+                    // (Ignore a response that started before a fresh local enrollment.)
+                    final boolean bioDropped = info != null
+                            && BiometricAuth.enrolledAt(MainActivity.this) < fetchStartedAt
+                            && BiometricPolicy.shouldDropLocal(
+                            BiometricAuth.isEnrolled(MainActivity.this), info.sessionTrusted, info.biometricEnrolled);
+                    if (bioDropped) BiometricAuth.clear(MainActivity.this);
                     ui.post(() -> {
                         settingsFetchInFlight = false;
                         settingsInfo = info;
                         if (info == null || isFinishing()) return;
+                        if (bioDropped && (restricted || currentTab == Tab.SETTINGS)) {
+                            toast("Biometric sign-in was turned off on the server");
+                            renderCurrent();
+                            return;
+                        }
                         paintDevices();
                         boolean settingsVisible = restricted || currentTab == Tab.SETTINGS;
                         if (settingsVisible && liveStatusCard.isAttachedToWindow()
@@ -2133,7 +2456,8 @@ public class MainActivity extends Activity {
         Button revoke = UiKit.outlineButton(this, "Sign out all devices");
         revoke.setOnClickListener(v -> new AlertDialog.Builder(this)
                 .setTitle("Sign out all devices?")
-                .setMessage("Every other phone, tablet and browser session is signed out. This phone stays signed in.")
+                .setMessage("Every other phone, tablet and browser session is signed out. This phone stays signed in. "
+                        + "Biometric sign-in is turned off on every device, including this one (you can turn it on again).")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Sign out all", (d, w) -> revokeAllDevices(revoke))
                 .show());
@@ -2174,11 +2498,15 @@ public class MainActivity extends Activity {
         bg.execute(() -> {
             try {
                 int n = api.revokeAllDevices();
+                // PB-279 v2.5.1: revoke-all also revoked this phone's biometric token.
+                final boolean hadBio = BiometricAuth.isEnrolled(MainActivity.this);
+                BiometricAuth.clear(MainActivity.this);
                 Models.SettingsInfo info = api.getSettings();
                 ui.post(() -> {
                     settingsInfo = info;
                     btn.setEnabled(true);
-                    paintDevices();
+                    if (hadBio && currentTab == Tab.SETTINGS) renderCurrent();
+                    else paintDevices();
                     toast(n == 1 ? "Signed out 1 other session" : "Signed out " + n + " other sessions");
                 });
             } catch (ApiClient.ApiException e) {

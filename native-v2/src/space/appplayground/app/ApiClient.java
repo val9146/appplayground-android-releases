@@ -98,6 +98,63 @@ public final class ApiClient {
         return new Models.LoginResult(true, mustChange, cookieVal);
     }
 
+    /**
+     * PB-279 v2.5.1: POST /auth/biometric { device_id, refresh_token, device_label }.
+     * The token was just decrypted after a successful biometric prompt; it is never
+     * logged or stored in plaintext. On success the new 7-day trusted session cookie
+     * is saved exactly like a password sign-in. Failures throw ApiException with the
+     * HTTP status (see BiometricPolicy.onServerStatus) and never clear anything here.
+     */
+    public Models.LoginResult loginBiometric(String refreshToken) throws IOException {
+        JSONObject body = new JSONObject();
+        try {
+            body.put("device_id", store.deviceId());
+            body.put("refresh_token", refreshToken);
+            body.put("device_label", SessionPolicy.deviceLabel(Build.MANUFACTURER, Build.MODEL));
+        } catch (Exception e) {
+            throw new ApiException(400, "Invalid biometric input");
+        }
+        HttpResp r = request("POST", "/auth/biometric", body.toString(), false);
+        if (r.code < 200 || r.code >= 300) {
+            throw new ApiException(r.code, BiometricPolicy.serverMessage(r.code));
+        }
+        String cookieVal = Models.extractCookieValue(r.setCookies, Models.COOKIE_NAME);
+        if (cookieVal == null || cookieVal.isEmpty()) {
+            throw new ApiException(502, "Server did not issue a session cookie.");
+        }
+        boolean mustChange = false, trusted = false;
+        long expiresAt = 0L;
+        try {
+            JSONObject o = new JSONObject(r.body);
+            mustChange = o.optBoolean("must_change", false);
+            trusted = o.optBoolean("trusted", false);
+            expiresAt = SessionPolicy.parseIso(o.optString("expires_at", ""));
+        } catch (Exception ignored) {}
+        store.saveCookie(cookieVal, mustChange, expiresAt, trusted);
+        return new Models.LoginResult(true, mustChange, cookieVal);
+    }
+
+    /** PB-279 v2.5.1: issues this trusted device's biometric refresh token (returned once). */
+    public String enrollBiometric() throws IOException {
+        HttpResp r = request("POST", "/api/devices/biometric/enroll", "{}", true);
+        checkAuth(r);
+        if (r.code < 200 || r.code >= 300) {
+            throw new ApiException(r.code, Models.parseErrorMessage(r.body, "Could not turn on biometric sign-in."));
+        }
+        String token = BiometricPolicy.parseEnrollResponse(r.body);
+        if (token == null) throw new ApiException(502, "Invalid biometric enrollment response.");
+        return token;
+    }
+
+    /** PB-279 v2.5.1: revokes this device's biometric refresh token on the server. */
+    public void disableBiometric() throws IOException {
+        HttpResp r = request("POST", "/api/devices/biometric/disable", "{}", true);
+        checkAuth(r);
+        if (r.code < 200 || r.code >= 300) {
+            throw new ApiException(r.code, Models.parseErrorMessage(r.body, "Could not turn off biometric sign-in."));
+        }
+    }
+
     public void touchSession() throws IOException {
         HttpResp r = request("POST", "/api/touch", "{}", true);
         if (r.code == 401) {

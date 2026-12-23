@@ -197,6 +197,8 @@ public final class Models {
         /** PB-279: trusted-device session info and the trusted device list. */
         public boolean sessionTrusted = false;
         public long sessionExpiresAt = 0L;
+        /** PB-279 v2.5.1: server biometric status of this device; null = not reported. */
+        public Boolean biometricEnrolled = null;
         public final List<TrustedDevice> trustedDevices = new ArrayList<>();
 
         public SettingsInfo(boolean passwordEnabled, boolean mustChange, String changedAt,
@@ -390,6 +392,8 @@ public final class Models {
         if (se != null) {
             info.sessionTrusted = se.optBoolean("trusted", false);
             info.sessionExpiresAt = SessionPolicy.parseIso(se.optString("expires_at", ""));
+            JSONObject bio = se.optJSONObject("biometric");
+            if (bio != null && bio.has("enrolled")) info.biometricEnrolled = bio.optBoolean("enrolled", false);
         }
         JSONArray devs = o.optJSONArray("trusted_devices");
         if (devs != null) {
