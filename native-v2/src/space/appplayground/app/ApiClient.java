@@ -495,6 +495,82 @@ public final class ApiClient {
         }
     }
 
+    /**
+     * PB-281 v2.6.0: streams a Travel Reports attachment
+     * (/api/reports/travel/attachments/&lt;id&gt;) with the session cookie to
+     * Downloads (same MediaStore pattern as the Friday PDF). Only that exact
+     * path shape and the allowlisted MIME types are accepted.
+     */
+    public PdfResult downloadTravelAttachment(Context ctx, String path, String fileName, String mime) throws IOException {
+        if (path == null || !path.matches("^/api/reports/travel/attachments/att_[A-Za-z0-9_-]{22}$"))
+            throw new ApiException(400, "Invalid attachment link.");
+        String type = java.util.Arrays.asList("application/pdf", "image/png", "image/jpeg", "text/plain", "text/markdown")
+                .contains(mime) ? mime : "application/octet-stream";
+        String name = fileName == null ? "" : fileName.replaceAll("[^A-Za-z0-9 ._()-]", "_").replaceAll("^[ .]+", "");
+        if (name.isEmpty()) name = "travel-attachment";
+        if (name.length() > 120) name = name.substring(name.length() - 120);
+        String cookie = store.getCookie();
+        if (cookie == null) throw new ApiException(401, "Sign in required");
+        URL url = new URL(Models.ORIGIN + path);
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        try {
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(60000);
+            conn.setUseCaches(false);
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestProperty("Cookie", Models.COOKIE_NAME + "=" + cookie);
+            int code = conn.getResponseCode();
+            if (code == 401) {
+                store.clear();
+                throw new ApiException(401, "Session expired");
+            }
+            if (code == 404) throw new ApiException(404, "Attachment not found.");
+            if (code < 200 || code >= 300) throw new ApiException(code, "Could not download attachment (HTTP " + code + ").");
+            InputStream in = conn.getInputStream();
+            if (Build.VERSION.SDK_INT >= 29) {
+                ContentResolver cr = ctx.getContentResolver();
+                ContentValues cv = new ContentValues();
+                cv.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                cv.put(MediaStore.Downloads.MIME_TYPE, type);
+                cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                cv.put(MediaStore.Downloads.IS_PENDING, 1);
+                Uri uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                if (uri == null) throw new IOException("Could not create download entry.");
+                long total = 0;
+                try (OutputStream out = cr.openOutputStream(uri)) {
+                    if (out == null) throw new IOException("Could not open output stream.");
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) >= 0) {
+                        out.write(buf, 0, n);
+                        total += n;
+                    }
+                }
+                ContentValues done = new ContentValues();
+                done.put(MediaStore.Downloads.IS_PENDING, 0);
+                cr.update(uri, done, null, null);
+                return new PdfResult(uri, name, total);
+            } else {
+                File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                if (!dir.exists()) dir.mkdirs();
+                File f = new File(dir, name);
+                long total = 0;
+                try (FileOutputStream out = new FileOutputStream(f)) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) >= 0) {
+                        out.write(buf, 0, n);
+                        total += n;
+                    }
+                }
+                return new PdfResult(Uri.fromFile(f), name, total);
+            }
+        } finally {
+            conn.disconnect();
+        }
+    }
+
     private static Object emptyToNull(String s) {
         if (s == null || s.trim().isEmpty()) return JSONObject.NULL;
         return s.trim();

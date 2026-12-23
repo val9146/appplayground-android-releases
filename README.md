@@ -3,12 +3,12 @@
 A 100% native Android client for [appplayground.space](https://appplayground.space): no WebView, no Gradle, no AndroidX. It was built for the Galaxy Z Fold, with a navigation rail when unfolded (≥600dp) and a bottom bar on the cover screen.
 
 - **Package:** `space.appplayground.app`
-- **Current version:** 2.5.0 (versionCode 8), minSdk 26, targetSdk 35, compiled against android-36
+- **Current version:** 2.6.0 (versionCode 10), minSdk 26, targetSdk 35, compiled against android-36
 
 ## What it does
 
 - Password sign-in to the App Playground server. The session cookie is encrypted on-device with Android Keystore (AES-256-GCM).
-- Native renderers for all 8 report lanes: StockBot, Return Track, Credit Card Max, Health Summary, United, Claims & Payouts, Privacy and Usage. Charts are drawn on Canvas, and the 2,800+ card offers use a virtualized list.
+- Native renderers for all 10 report lanes: StockBot, Return Track, Credit Card Max, Health Summary, United, Claims & Payouts, Settlements, Privacy, Usage and Travel Reports (month calendar, trip briefs archive, trip timelines and attachments). Charts are drawn on Canvas, and the 2,800+ card offers use a virtualized list.
 - Search across lanes, home-screen widgets with live unread badges, and SSO handoff to companion apps.
 - Raw JSON never reaches the UI. `DisplayText` converts any JSON value into readable text, and the Health "Data Sources (N)" drawer is collapsed by default.
 - Android Autofill and 1Password support. The password field has autofill hints, and the app links to the site through Digital Asset Links (`asset_statements` → `https://appplayground.space/.well-known/assetlinks.json`).

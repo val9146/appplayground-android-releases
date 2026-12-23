@@ -33,10 +33,11 @@ public final class Models {
     /**
      * Display order only. Lanes listed here are shown ONLY when the server's
      * /api/lanes returns them ("settlements" = PB-272 Class Action Settlements,
-     * Robo 2). Any other unknown server lane is appended after these.
+     * Robo 2; "travel" = PB-281 Travel Reports, Travel Bot). Any other unknown
+     * server lane is appended after these.
      */
     public static final List<String> LANE_DISPLAY_ORDER = Arrays.asList(
-            "stock", "returns", "cards", "health", "united", "claims", "settlements", "privacy", "usage");
+            "stock", "returns", "cards", "health", "united", "claims", "settlements", "privacy", "usage", "travel");
 
     /** All server lanes (no cap), in display order, unknown lanes appended in server order. */
     public static List<String> orderLanes(List<String> server) {
@@ -1074,6 +1075,7 @@ public final class Models {
             case "privacy": return "Privacy";
             case "usage": return "Usage";
             case "settlements": return "Class Action Settlements";
+            case "travel": return "Travel Reports";
             default: return humanLabel(id);
         }
     }
@@ -1090,6 +1092,7 @@ public final class Models {
             case "privacy": return "Privacy";
             case "usage": return "Usage";
             case "settlements": return "Settlements";
+            case "travel": return "Travel";
             default: return humanLabel(id);
         }
     }
@@ -1106,6 +1109,7 @@ public final class Models {
             case "privacy": return "Broker opt-out ledger";
             case "usage": return "Weekly limits & bots";
             case "settlements": return "Robo 2";
+            case "travel": return "Travel Bot";
             default: return "Report lane";
         }
     }

@@ -70,6 +70,7 @@ public final class UiKit {
             case "privacy": return R.drawable.ic_w_privacy;
             case "usage": return R.drawable.ic_w_usage;
             case "settlements": return R.drawable.ic_w_settlements;
+            case "travel": return R.drawable.ic_w_travel;
             default: return R.drawable.ic_w_reports;
         }
     }
@@ -86,6 +87,7 @@ public final class UiKit {
             case "privacy": return 1;
             case "usage": return 3;
             case "settlements": return 4;
+            case "travel": return 1;
             default: return Math.abs(lane.hashCode()) % 5;
         }
     }

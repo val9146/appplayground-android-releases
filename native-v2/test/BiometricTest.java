@@ -6,7 +6,7 @@ import java.util.Arrays;
  * PB-279 v2.5.1 pure-JVM tests for biometric sign-in: availability / fallback
  * decisions, enrollment-offer and auto-prompt rules, prompt error handling,
  * server response handling, encrypted-token storage format (no crypto), settings
- * parsing and the 9 / 2.5.1 version pin. Run by build-v2.ps1.
+ * parsing and the version pin (10 / 2.6.0 since PB-281). Run by build-v2.ps1.
  */
 public class BiometricTest {
     private static int passed = 0;
@@ -178,8 +178,8 @@ public class BiometricTest {
 
         // ---- Version pin + manifest -----------------------------------------
         String mf = new String(java.nio.file.Files.readAllBytes(new java.io.File("AndroidManifest.xml").toPath()), "UTF-8");
-        ok("version.code.9", mf.contains("android:versionCode=\"9\""));
-        ok("version.name.2.5.1", mf.contains("android:versionName=\"2.5.1\""));
+        ok("version.code.10", mf.contains("android:versionCode=\"10\""));
+        ok("version.name.2.6.0", mf.contains("android:versionName=\"2.6.0\""));
         ok("perm.use_biometric", mf.contains("android.permission.USE_BIOMETRIC"));
         ok("perm.post_notifications.kept", mf.contains("android.permission.POST_NOTIFICATIONS"));
         ok("perm.boot.kept", mf.contains("android.permission.RECEIVE_BOOT_COMPLETED"));

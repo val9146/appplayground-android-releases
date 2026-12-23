@@ -1,4 +1,4 @@
-# App Playground native Android â€” PowerShell build (mirror of build-v2.sh)
+﻿# App Playground native Android â€” PowerShell build (mirror of build-v2.sh)
 # aapt2 compile/link -> javac -> d8 -> add classes.dex -> zipalign -p 4 -> apksigner (v1/v2/v3)
 # The keystore password is read into a process env var ONLY at signing time and is never printed.
 [CmdletBinding()]
@@ -7,8 +7,8 @@ param(
     [string]$Sdk = "$env:LOCALAPPDATA\Android\Sdk",
     [string]$BuildTools = "36.0.0",
     [string]$Platform = "android-36",
-    [int]$VersionCode = 9,
-    [string]$VersionName = "2.5.1",
+    [int]$VersionCode = 10,
+    [string]$VersionName = "2.6.0",
     [int]$MinSdk = 26,
     [int]$TargetSdk = 35,
     [string]$Keystore = "",
@@ -96,11 +96,12 @@ try {
         New-Item -ItemType Directory -Force $TO | Out-Null
         $S = Join-Path $P 'src\space\appplayground\app'
         Invoke-Tool 'javac' @('-encoding', 'UTF-8', '-nowarn', '-cp', "$T\json.jar", '-d', $TO,
-            "$S\Models.java", "$S\DisplayText.java", "$S\HealthSources.java", "$S\HealthModel.java", "$S\Offers.java", "$S\UpdateChecker.java", "$S\ReportWatch.java", "$S\SessionPolicy.java", "$S\BiometricPolicy.java",
-            "$T\ParserTest.java", "$T\NotifySessionTest.java", "$T\BiometricTest.java")
+            "$S\Models.java", "$S\DisplayText.java", "$S\HealthSources.java", "$S\HealthModel.java", "$S\Offers.java", "$S\UpdateChecker.java", "$S\ReportWatch.java", "$S\SessionPolicy.java", "$S\BiometricPolicy.java", "$S\TravelModel.java",
+            "$T\ParserTest.java", "$T\NotifySessionTest.java", "$T\BiometricTest.java", "$T\TravelTest.java")
         Invoke-Tool 'java' @('-cp', "$TO;$T\json.jar", 'space.appplayground.app.ParserTest')
         Invoke-Tool 'java' @('-cp', "$TO;$T\json.jar", 'space.appplayground.app.NotifySessionTest')
         Invoke-Tool 'java' @('-cp', "$TO;$T\json.jar", 'space.appplayground.app.BiometricTest')
+        Invoke-Tool 'java' @('-cp', "$TO;$T\json.jar", 'space.appplayground.app.TravelTest')
     }
 } finally {
     Pop-Location

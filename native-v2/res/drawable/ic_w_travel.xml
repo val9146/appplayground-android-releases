@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Travel Reports (Travel Bot): top-down airliner, same stroke style as the other lane icons. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:pathData="M21,15.5 L13.5,11 L13.5,5.5 A1.5,1.5 0 0,0 10.5,5.5 L10.5,11 L3,15.5 L3,17.5 L10.5,15 L10.5,19 L8.5,20.5 L8.5,22 L12,21 L15.5,22 L15.5,20.5 L13.5,19 L13.5,15 L21,17.5 Z" android:strokeColor="#FFBDFF57" android:strokeWidth="1.9"
+        android:fillColor="#00000000" android:strokeLineCap="round" android:strokeLineJoin="round" />
+</vector>

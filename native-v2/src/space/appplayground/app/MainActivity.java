@@ -80,6 +80,8 @@ public class MainActivity extends Activity {
     private String activeReturnFilter = "All";
     /** PB-275: Credit Card Max search / filter state (kept across refreshes of the same report). */
     private final OffersScreen.State offersState = new OffersScreen.State();
+    /** PB-281 v2.6.0: Travel Reports view / calendar month / selected day. */
+    private final TravelScreen.State travelState = new TravelScreen.State();
     private String pendingDeepLink = null;
     private String searchQuery = "";
     private long lastUserTouchMs = 0L;
@@ -281,6 +283,12 @@ public class MainActivity extends Activity {
     @Override
     public void onBackPressed() {
         if (signedIn && !restricted) {
+            // PB-281: back from an opened trip brief returns to the Travel overview.
+            if (currentTab == Tab.REPORTS && "travel".equals(activeLane) && TravelModel.isBrief(selectedRow)) {
+                selectedRow = TravelModel.latestOverview(laneReports.get("travel"));
+                renderReportDetailScreen("travel");
+                return;
+            }
             if (currentTab == Tab.REPORTS && activeLane != null) {
                 activeLane = null;
                 selectedRow = null;
@@ -1652,6 +1660,12 @@ public class MainActivity extends Activity {
 
         if (selectedRow == null) selectedRow = pickInitialRow(laneId, rows);
 
+        // PB-281 v2.6.0: Travel Reports draws its own tabs, calendar and archive.
+        if ("travel".equals(laneId)) {
+            renderTravel(page, rows, wide);
+            return;
+        }
+
         // Controls bar: StockBot archive Spinner OR multi-type selector chips OR Return Track filters
         int pad = UiKit.dp(this, wide ? 16 : 12);
         LinearLayout ctrlWrap = new LinearLayout(this);
@@ -1880,6 +1894,8 @@ public class MainActivity extends Activity {
         }
         // Claims lane: prefer the v2 Active / Archived report (client.js claimsDefault).
         if ("claims".equals(laneId)) return Models.claimsDefault(rows);
+        // Travel (PB-281): the living overview; briefs open from the calendar / archive.
+        if ("travel".equals(laneId)) return TravelModel.latestOverview(rows);
         // Cards lane (PB-275): newest offers_v2 unless a newer legacy report exists.
         if ("cards".equals(laneId)) return Offers.cardsDefault(rows);
         return rows.get(0);
@@ -2807,6 +2823,86 @@ public class MainActivity extends Activity {
         } catch (ActivityNotFoundException e) {
             toast("No browser app found to open link.");
         }
+    }
+
+    // ---- PB-281 v2.6.0: Travel Reports ------------------------------------------
+
+    private void renderTravel(LinearLayout page, final List<Models.ReportRow> rows, boolean wide) {
+        int pad = UiKit.dp(this, wide ? 16 : 12);
+        ScrollView sv = newScreenScroll();
+        detailScroll = sv;
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(pad, UiKit.dp(this, 10), pad, UiKit.dp(this, 24));
+        String today = laneToday.containsKey("travel") ? laneToday.get("travel")
+                : (lanesState != null ? lanesState.today : "");
+        TravelScreen.render(this, body, rows, selectedRow, travelState, today, wide, new TravelScreen.Actions() {
+            @Override public void onView(String view) {
+                travelState.view = "archive".equals(view) ? "archive" : "overview";
+                renderReportDetailScreen("travel");
+            }
+            @Override public void onMonth(int delta) {
+                String t = laneToday.containsKey("travel") ? laneToday.get("travel") : null;
+                if (delta == 0) {
+                    String d = t != null && t.length() >= 10 ? t : java.time.LocalDate.now().toString();
+                    travelState.month = d.substring(0, 7);
+                    travelState.day = d.substring(0, 10);
+                } else travelState.month = TravelModel.shiftMonth(travelState.month, delta);
+                rerenderDetailKeepScroll();
+            }
+            @Override public void onDay(String day) {
+                travelState.day = day;
+                if (day != null) travelState.month = day.substring(0, 7);
+                rerenderDetailKeepScroll();
+            }
+            @Override public void onOpen(Models.ReportRow brief) {
+                selectedRow = brief;
+                renderReportDetailScreen("travel");
+                markCurrentReadIfNeeded("travel", brief);
+            }
+            @Override public void onBack() {
+                selectedRow = TravelModel.latestOverview(rows);
+                renderReportDetailScreen("travel");
+            }
+            @Override public void onAttachment(TravelModel.Attachment a) { downloadTravelAttachment(a); }
+        });
+        sv.addView(body);
+        page.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        mountScreen(page);
+        if (pendingDetailScrollY >= 0) {
+            final int y = pendingDetailScrollY;
+            pendingDetailScrollY = -1;
+            sv.post(() -> sv.scrollTo(0, y));
+        }
+    }
+
+    /** Downloads a Travel attachment with the session cookie to Downloads, then opens it. */
+    private void downloadTravelAttachment(final TravelModel.Attachment a) {
+        toast("Downloading " + a.filename + "…");
+        bg.execute(() -> {
+            try {
+                ApiClient.PdfResult res = api.downloadTravelAttachment(this, a.url, a.filename, a.mime);
+                ui.post(() -> {
+                    Intent view = new Intent(Intent.ACTION_VIEW);
+                    view.setDataAndType(res.uri, a.mime);
+                    view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    try {
+                        startActivity(view);
+                        toast("Saved " + res.displayName + " to Downloads");
+                    } catch (ActivityNotFoundException ex) {
+                        toast("Saved " + res.displayName + " to Downloads. No app is installed to open "
+                                + ("application/pdf".equals(a.mime) ? "PDF files" : a.mime) + ".");
+                    } catch (RuntimeException ex) {
+                        toast("Saved " + res.displayName + " to Downloads. Open it from the Files app.");
+                    }
+                });
+            } catch (ApiClient.ApiException e) {
+                if (e.status == 401) ui.post(this::forceSignOutLocal);
+                else ui.post(() -> toast(e.getMessage()));
+            } catch (Exception e) {
+                ui.post(() -> toast("Could not download " + a.filename + "."));
+            }
+        });
     }
 
     private void downloadFridayPdf() {
