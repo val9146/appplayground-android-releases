@@ -303,84 +303,58 @@ public final class ReportRenderers {
     public static void renderReturns(Context ctx, LinearLayout root, Models.ReportRow row,
                                      boolean isLatest, String today, boolean wide,
                                      String activeFilter, ReturnActions actions) {
-        JSONObject x = row.data != null ? row.data : new JSONObject();
-        JSONObject owner = row.owner != null ? row.owner : new JSONObject();
-        JSONArray items = x.optJSONArray("items");
-        List<JSONObject> all = new ArrayList<>();
-        double totalAmt = 0, outstanding = 0;
-        int openCnt = 0, transitCnt = 0, awaitingCnt = 0, doneCnt = 0;
-        if (items != null) {
-            for (int i = 0; i < items.length(); i++) {
-                JSONObject it = items.optJSONObject(i);
-                if (it == null) continue;
-                all.add(it);
-                double amt = Models.isFiniteDouble(it.opt("amount")) ? it.optDouble("amount") : 0;
-                totalAmt += amt;
-                boolean hitQ = Models.isNonEmpty(Models.optStringOrNull(it, "hit_quicken"));
-                boolean recv = Models.isNonEmpty(Models.optStringOrNull(it, "received"));
-                boolean sent = Models.isNonEmpty(Models.optStringOrNull(it, "sent_out"))
-                        || Models.isNonEmpty(Models.optStringOrNull(it, "sent"));
-                if (hitQ) doneCnt++;
-                else {
-                    openCnt++;
-                    outstanding += amt;
-                    if (recv) awaitingCnt++;
-                    else if (sent) transitCnt++;
-                }
-            }
-        }
+        // PB-289 v2.6.2: United-style KPI strip + one searchable / filterable / sortable
+        // returns table. Tapping a row still opens the "Save timeline" dialog.
+        final JSONObject x = row.data != null ? row.data : new JSONObject();
+        final JSONObject owner = row.owner != null ? row.owner : new JSONObject();
+        final List<JSONObject> all = ReportDesign.objs(x.optJSONArray("items"));
+        ReportKit.LaneState ls = ReportKit.state("returns", row);
 
-        // 5-KPI summary strip
-        List<View> kpis = Arrays.<View>asList(
-                UiKit.kpiCard(ctx, "Open returns", String.valueOf(openCnt), Models.fmtUsd(outstanding) + " outstanding", UiKit.WARN_FG),
-                UiKit.kpiCard(ctx, "In transit", String.valueOf(transitCnt), null, 0),
-                UiKit.kpiCard(ctx, "Awaiting refund", String.valueOf(awaitingCnt), null, 0),
-                UiKit.kpiCard(ctx, "Hit Quicken", String.valueOf(doneCnt), "Refunded", UiKit.GOOD_FG),
-                UiKit.kpiCard(ctx, "Total amount", Models.fmtUsd(totalAmt), all.size() + " item" + (all.size() == 1 ? "" : "s"), 0)
-        );
-        addKpiGrid(ctx, root, kpis, wide ? 5 : 2, 8);
+        ReportKit.add(ctx, root, ReportKit.kpiGrid(ctx, ReportDesign.returnsKpis(all), wide ? 5 : 2));
 
-        // PDF button bar
-        LinearLayout topBar = UiKit.card(ctx, 12);
-        LinearLayout barRow = new LinearLayout(ctx);
-        barRow.setOrientation(LinearLayout.HORIZONTAL);
-        barRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView hint = UiKit.muted(ctx, isLatest
-                ? "Tap any return to update stage dates or owner notes."
-                : "Viewing archive snapshot (read-only).");
-        barRow.addView(hint, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        Button pdfBtn = UiKit.outlineButton(ctx, "Friday PDF");
-        pdfBtn.setOnClickListener(v -> actions.onDownloadFridayPdf());
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        blp.leftMargin = UiKit.dp(ctx, 8);
-        barRow.addView(pdfBtn, blp);
-        topBar.addView(barRow);
-        root.addView(topBar, UiKit.matchWrap(UiKit.dp(ctx, 10)));
+        LinearLayout sec = ReportKit.section(ctx, "RETURN TRACK", "Returns", ReportKit.items(all.size(), "item"));
+        LinearLayout bar = ReportKit.hbox(ctx);
+        TextView hint = ReportKit.muted(ctx, isLatest
+                ? "Tap a return to open its timeline (stage dates and owner notes)."
+                : "Viewing an archive snapshot (read-only).");
+        bar.addView(hint, ReportKit.weight(1f));
+        TextView pdf = ReportKit.button(ctx, "Friday PDF", false);
+        pdf.setContentDescription("Download Friday summary PDF");
+        pdf.setOnClickListener(v -> actions.onDownloadFridayPdf());
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        plp.leftMargin = UiKit.dp(ctx, 10);
+        bar.addView(pdf, plp);
+        sec.addView(bar, ReportKit.top(ctx, 8));
 
-        // Return cards (filtered)
-        LinearLayout listWrap = new LinearLayout(ctx);
-        listWrap.setOrientation(LinearLayout.VERTICAL);
-        String f = activeFilter == null ? "All" : activeFilter;
-        int shown = 0;
-        for (JSONObject item : all) {
-            String st = Models.returnStatus(item);
-            if (!"All".equals(f)) {
-                if ("Open".equals(f) && Models.isNonEmpty(Models.optStringOrNull(item, "hit_quicken"))) continue;
-                if (!"Open".equals(f) && !st.equalsIgnoreCase(f)) continue;
-            }
-            JSONObject ownObj = owner.optJSONObject(item.optString("id", ""));
-            LinearLayout card = buildReturnCard(ctx, item, ownObj, st);
-            card.setOnClickListener(v -> showReturnEditDialog(ctx, row, item, ownObj, isLatest, today, actions));
-            listWrap.addView(card, UiKit.matchWrap(shown == 0 ? 0 : UiKit.dp(ctx, 10)));
-            shown++;
+        List<ReportDesign.Col> cols = ReportDesign.returnsCols();
+        cols.add(new ReportDesign.Col("notes", "Notes", "long", r -> {
+            JSONObject own = owner.optJSONObject(r.optString("id", ""));
+            return ReportDesign.join(Models.optStringOrNull(r, "notes"), own != null ? Models.optStringOrNull(own, "notes") : null);
+        }));
+        ReportKit.TableOpts o = new ReportKit.TableOpts();
+        o.name = "returns";
+        o.unit = "returns";
+        o.placeholder = "Search vendor, product, status, notes…";
+        o.titleKey = "product";
+        o.filter = Models::returnStatus;
+        o.extraPills = new ArrayList<>();
+        o.extraPills.add(new String[]{"Open", "Open"});
+        o.text = r -> {
+            JSONObject own = owner.optJSONObject(r.optString("id", ""));
+            return new Object[]{r, own != null ? own.opt("notes") : null, Models.returnStatus(r)};
+        };
+        o.onRow = item -> showReturnEditDialog(ctx, row, item, owner.optJSONObject(item.optString("id", "")), isLatest, today, actions);
+        o.empty = "No returns in this report yet.";
+        o.limit = 200;
+        ReportDesign.Query q = ls.table("returns-items", "", 1);
+        if (activeFilter != null && !"All".equals(activeFilter) && q.filter.isEmpty() && !ls.isOpen("returns-filter-seeded")) {
+            q.filter = activeFilter;
         }
-        if (shown == 0) {
-            LinearLayout empty = UiKit.card(ctx, 18);
-            empty.addView(UiKit.muted(ctx, "No returns match this filter."));
-            listWrap.addView(empty);
-        }
-        root.addView(listWrap, UiKit.matchWrap(UiKit.dp(ctx, 10)));
+        ls.open.add("returns-filter-seeded");
+        sec.addView(ReportKit.table(ctx, "returns-items", all, cols, o, ls, wide, ReportDesign::returnsMatch), ReportKit.top(ctx, 10));
+        ReportKit.add(ctx, root, sec);
+
+        ReportKit.add(ctx, root, ReportKit.more(ctx, "More details", ReportKit.without(x, ReportKit.set("items", "images")), ls, wide));
     }
 
     private static LinearLayout buildReturnCard(Context ctx, JSONObject item, JSONObject ownObj, String status) {
@@ -495,8 +469,10 @@ public final class ReportRenderers {
 
         String prod = Models.optStringOrNull(item, "product");
         if (prod == null) prod = Models.optStringOrNull(item, "item");
-        box.addView(UiKit.eyebrow(ctx, Models.optStringOrNull(item, "vendor") != null ? Models.optStringOrNull(item, "vendor") : "RETURN TIMELINE", UiKit.GREEN));
-        box.addView(UiKit.h2(ctx, prod == null ? "Return item" : prod));
+        box.addView(UiKit.eyebrow(ctx, Models.optStringOrNull(item, "vendor") != null ? Models.optStringOrNull(item, "vendor") : "RETURN TIMELINE", ReportKit.BLUE));
+        TextView dlgTitle = UiKit.h2(ctx, prod == null ? "Return item" : prod);
+        dlgTitle.setTextColor(ReportKit.NAVY);
+        box.addView(dlgTitle);
         double amt = Models.isFiniteDouble(item.opt("amount")) ? item.optDouble("amount") : 0;
         box.addView(UiKit.muted(ctx, Models.fmtUsd(amt) + " · " + Models.returnStatus(item)
                 + " · Evidence: " + (Models.optStringOrNull(item, "evidence") != null ? Models.optStringOrNull(item, "evidence") : "Pending")));
@@ -555,7 +531,7 @@ public final class ReportRenderers {
         }
 
         UiKit.addGap(ctx, box, 12);
-        box.addView(UiKit.eyebrow(ctx, "Owner notes", UiKit.MUTED));
+        box.addView(UiKit.eyebrow(ctx, "Owner notes", ReportKit.MUT));
         EditText notesEt = UiKit.input(ctx, "Add notes (optional)");
         notesEt.setSingleLine(false);
         notesEt.setMinLines(3);
@@ -572,6 +548,7 @@ public final class ReportRenderers {
         btnRow.addView(cancel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         if (editable) {
             Button save = UiKit.primaryButton(ctx, "Save timeline");
+            save.setBackground(UiKit.rippleCard(ctx, ReportKit.BLUE, ReportKit.BLUE, 12));
             LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f);
             slp.leftMargin = UiKit.dp(ctx, 8);
             btnRow.addView(save, slp);
@@ -602,84 +579,22 @@ public final class ReportRenderers {
     // ---- 3. HEALTH SUMMARY --------------------------------------------------
 
     public static void renderHealth(Context ctx, LinearLayout root, Models.ReportRow row, boolean wide) {
+        // PB-289 v2.6.2: United-style KPI cards, life expectancy card, sources drawer,
+        // charts and clean tables. Weight / steps / sleep are units, never currency.
         JSONObject x = row.data != null ? row.data : new JSONObject();
         JSONObject h = x.optJSONObject("header");
-
-        // Compact summary header (sources moved to a collapsed drawer below the KPIs)
-        LinearLayout hdrCard = UiKit.card(ctx, 14);
-        hdrCard.addView(UiKit.eyebrow(ctx, "HEALTH SUMMARY", UiKit.GREEN));
-        hdrCard.addView(UiKit.h2(ctx, "Today at a glance"));
+        ReportKit.LaneState ls = ReportKit.state("health", row);
         Object srcRaw = h != null && h.has("sources_checked") ? h.opt("sources_checked") : x.opt("sources_checked");
         List<HealthSources.Source> sources = HealthSources.parse(srcRaw);
-        root.addView(hdrCard, UiKit.matchWrap(0));
 
-        // 7-KPI card grid
-        JSONObject w = objOrScalar(x.opt("weight"), "value");
-        String wUnit = pickStr(w.opt("unit"), x.opt("weight_unit"), "lb");
-        String wVal = fmtVal(pick(w.opt("value"), w.opt("latest"), w.opt("current")), wUnit, 1);
-        List<String> wSubParts = new ArrayList<>();
-        addDelta(wSubParts, "7d", pick(w.opt("change_7d"), w.opt("delta_7d"), x.opt("weight_change_7d"), x.opt("weight_delta_7d")), wUnit);
-        addDelta(wSubParts, "30d", pick(w.opt("change_30d"), w.opt("delta_30d"), x.opt("weight_change_30d"), x.opt("weight_delta_30d")), wUnit);
-        Object bmi = pick(w.opt("bmi"), x.opt("bmi"));
-        if (bmi != null) wSubParts.add("BMI " + fmtVal(bmi, "", 1));
-
-        JSONObject sl = objOrScalar(x.opt("sleep"), "hours");
-        Object slRaw = pick(sl.opt("hours"), sl.opt("value"), sl.opt("duration"));
-        String slVal = Models.isFiniteDouble(slRaw) ? fmtVal(slRaw, "h", 1) : fmtVal(slRaw, "", 1);
-        String slSub = joinNonEmpty(
-                sl.has("score") && !sl.isNull("score") ? "Score " + fmtVal(sl.opt("score"), "", 0) : null,
-                Models.optStringOrNull(sl, "note"));
-
-        JSONObject rd = objOrScalar(x.opt("readiness"), "score");
-        String rdVal = fmtVal(pick(rd.opt("score"), rd.opt("value")), "", 0);
-        String rdSub = Models.optStringOrNull(rd, "note");
-
-        JSONObject st = objOrScalar(x.opt("steps"), "latest");
-        String stVal = fmtVal(pick(st.opt("latest"), st.opt("value"), st.opt("yesterday"), st.opt("today")), "", 0);
-        Object st7 = pick(st.opt("avg_7d"), st.opt("average_7d"), st.opt("seven_day_avg"));
-        Object st30 = pick(st.opt("avg_30d"), st.opt("average_30d"), st.opt("thirty_day_avg"));
-        String stSub = "7d avg " + fmtVal(st7, "", 0) + " · 30d avg " + fmtVal(st30, "", 0);
-
-        Object hrRaw = x.has("resting_hr") ? x.opt("resting_hr") : x.opt("resting_heart_rate");
-        JSONObject hr = objOrScalar(hrRaw, "latest");
-        String hrVal = fmtVal(pick(hr.opt("latest"), hr.opt("value"), hr.opt("bpm")), "bpm", 0);
-        Object hr7 = pick(hr.opt("avg_7d"), hr.opt("average_7d"));
-        String hrSub = hr7 != null ? "7d avg " + fmtVal(hr7, "bpm", 0) : null;
-
-        Object fdRaw = pick(x.opt("food_yesterday"), x.opt("yesterday_food"), x.opt("food_estimate"));
-        JSONObject fd = fdRaw instanceof JSONObject ? (JSONObject) fdRaw
-                : (Models.isFiniteDouble(fdRaw) ? wrap("calories", fdRaw) : wrap("summary", fdRaw));
-        Object fdCal = pick(fd.opt("calories"), fd.opt("kcal"), fd.opt("estimate"));
-        String fdVal = fdCal != null ? fmtVal(fdCal, "kcal", 0) : fmtVal(pick(fd.opt("summary"), fd.opt("note")), "", 0);
-        List<String> macros = new ArrayList<>();
-        if (fd.has("protein_g") && !fd.isNull("protein_g")) macros.add("P " + fmtVal(fd.opt("protein_g"), "g", 0));
-        if (fd.has("carbs_g") && !fd.isNull("carbs_g")) macros.add("C " + fmtVal(fd.opt("carbs_g"), "g", 0));
-        if (fd.has("fat_g") && !fd.isNull("fat_g")) macros.add("F " + fmtVal(fd.opt("fat_g"), "g", 0));
-        String fdSub = joinNonEmpty(String.join(" · ", macros), fdCal != null ? Models.optStringOrNull(fd, "summary") : null);
-
-        // PB-278: compact tile ("76 yrs" + "73–79 yr range"); the long note gets its own card.
-        HealthModel.LifeExpectancy le = HealthModel.parseLifeExpectancy(x.opt("life_expectancy"));
-        String leVal = le.value instanceof Number ? fmtVal(le.value, "yrs", 0) : fmtVal(le.value, "", 0);
-        String leSub = le.tileSub();
-
-        List<View> kpis = Arrays.<View>asList(
-                UiKit.kpiCard(ctx, "Weight", wVal, String.join(" · ", wSubParts), 0),
-                UiKit.kpiCard(ctx, "Sleep", slVal, slSub, 0),
-                UiKit.kpiCard(ctx, "Readiness", rdVal, rdSub, 0),
-                UiKit.kpiCard(ctx, "Steps", stVal, stSub, 0),
-                UiKit.kpiCard(ctx, "Resting HR", hrVal, hrSub, 0),
-                UiKit.kpiCard(ctx, "Yesterday's food", fdVal, fdSub, 0),
-                UiKit.kpiCard(ctx, "Life expectancy", leVal, leSub, 0)
-        );
-        addKpiGrid(ctx, root, kpis, wide ? 3 : 2, 8);
+        ReportKit.add(ctx, root, ReportKit.kpiGrid(ctx, ReportDesign.healthKpis(x), wide ? 4 : 2));
 
         // PB-278: "Life expectancy & how to extend it" directly below the KPI row.
-        if (le.hasCard) root.addView(buildLifeCard(ctx, le), UiKit.matchWrap(UiKit.dp(ctx, 10)));
+        HealthModel.LifeExpectancy le = HealthModel.parseLifeExpectancy(x.opt("life_expectancy"));
+        if (le.hasCard) ReportKit.add(ctx, root, buildLifeCard(ctx, le));
 
-        // Data Sources (N) — compact, collapsed-by-default drawer under the KPIs
-        if (!sources.isEmpty()) {
-            root.addView(buildSourcesDrawer(ctx, sources), UiKit.matchWrap(UiKit.dp(ctx, 10)));
-        }
+        // Data Sources (N): compact, collapsed-by-default drawer under the KPIs
+        if (!sources.isEmpty()) ReportKit.add(ctx, root, buildSourcesDrawer(ctx, sources));
 
         // 5 Canvas charts
         JSONObject ch = x.optJSONObject("charts");
@@ -695,52 +610,47 @@ public final class ReportRenderers {
             }
         }
         if (!chartCards.isEmpty()) {
-            addKpiGrid(ctx, root, chartCards, wide ? 2 : 1, 10);
+            LinearLayout grid = new LinearLayout(ctx);
+            grid.setOrientation(LinearLayout.VERTICAL);
+            addKpiGrid(ctx, grid, chartCards, wide ? 2 : 1, 12);
+            ReportKit.add(ctx, root, grid);
         }
 
-        // 6 Tables as stacked native cards (PB-278: empty ones collapse into one line)
+        // Tables as clean section cards (PB-278: empty ones collapse into one line)
         for (String[] tbl : HEALTH_TABLES) {
             Object tv = x.opt(tbl[0]);
             if (HealthModel.isEmptyTable(tv)) {
                 emptyNames.add(tbl[1]);
                 continue;
             }
-            LinearLayout card = UiKit.card(ctx, 14);
-            card.addView(UiKit.h2(ctx, tbl[1]));
-            UiKit.addGap(ctx, card, 8);
-            GenericRenderer.renderInto(ctx, card, tbl[0], tv, 0);
-            root.addView(card, UiKit.matchWrap(UiKit.dp(ctx, 10)));
+            String sub = tv instanceof JSONArray ? ReportKit.items(((JSONArray) tv).length(), "item") : null;
+            LinearLayout card = ReportKit.section(ctx, "HEALTH", tbl[1], sub);
+            LinearLayout b = ReportKit.vbox(ctx);
+            ReportKit.any(ctx, b, tbl[0], tv, 0, ls, wide);
+            card.addView(b, ReportKit.top(ctx, 8));
+            ReportKit.add(ctx, root, card);
         }
         if (!emptyNames.isEmpty()) {
-            LinearLayout nd = UiKit.card(ctx, 10);
-            TextView t = UiKit.muted(ctx, "No data yet: " + String.join(" · ", emptyNames));
-            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-            nd.addView(t);
-            root.addView(nd, UiKit.matchWrap(UiKit.dp(ctx, 10)));
+            LinearLayout nd = ReportKit.card(ctx, 10);
+            nd.addView(ReportKit.muted(ctx, "No data yet: " + String.join(" · ", emptyNames)));
+            ReportKit.add(ctx, root, nd);
         }
 
-        // Any extra fields in "More"
+        // Any extra fields in "More details" (never raw JSON)
         JSONObject extra = new JSONObject();
         Iterator<String> it = x.keys();
         while (it.hasNext()) {
             String k = it.next();
-            if (!HEALTH_KNOWN.contains(k) && !x.isNull(k)) {
+            if (!HEALTH_KNOWN.contains(k) && !x.isNull(k) && !"images".equals(k)) {
                 try { extra.put(k, x.opt(k)); } catch (Exception ignored) {}
             }
         }
-        if (extra.length() > 0) {
-            LinearLayout more = UiKit.card(ctx, 14);
-            more.addView(UiKit.h2(ctx, "More"));
-            UiKit.addGap(ctx, more, 8);
-            GenericRenderer.renderInto(ctx, more, "more", extra, 0);
-            root.addView(more, UiKit.matchWrap(UiKit.dp(ctx, 10)));
-        }
+        ReportKit.add(ctx, root, ReportKit.more(ctx, "More details", extra, ls, wide));
     }
 
     /** PB-278: baseline sentence, Change | Adds (years) list, combined gain line, ONE disclaimer. */
     private static View buildLifeCard(Context ctx, HealthModel.LifeExpectancy le) {
-        LinearLayout card = UiKit.card(ctx, 14);
-        card.addView(UiKit.h2(ctx, "Life expectancy & how to extend it"));
+        LinearLayout card = ReportKit.section(ctx, "LONGEVITY", "Life expectancy & how to extend it", null);
         UiKit.addGap(ctx, card, 6);
         if (!le.rows.isEmpty()) {
             if (!le.baseline.isEmpty()) {
@@ -781,7 +691,7 @@ public final class ReportRenderers {
         row.setOrientation(LinearLayout.HORIZONTAL);
         int p = UiKit.dp(ctx, 8);
         row.setPadding(p, p, p, p);
-        if (head) row.setBackgroundColor(UiKit.NAVY);
+        if (head) row.setBackgroundColor(ReportKit.NAVY);
         LinearLayout left = new LinearLayout(ctx);
         left.setOrientation(LinearLayout.VERTICAL);
         TextView c = new TextView(ctx);
@@ -800,7 +710,7 @@ public final class ReportRenderers {
         a.setText(adds);
         a.setTextSize(TypedValue.COMPLEX_UNIT_SP, head ? 12.5f : 13.5f);
         a.setTypeface(Typeface.DEFAULT_BOLD);
-        a.setTextColor(head ? Color.WHITE : UiKit.GREEN);
+        a.setTextColor(head ? Color.WHITE : ReportKit.EM);
         a.setGravity(Gravity.END);
         a.setPadding(UiKit.dp(ctx, 10), 0, 0, 0);
         row.addView(a, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -809,7 +719,7 @@ public final class ReportRenderers {
 
     /** Collapsible "Data Sources (N)" card. Collapsed by default so KPIs stay prominent. */
     private static View buildSourcesDrawer(Context ctx, List<HealthSources.Source> sources) {
-        LinearLayout card = UiKit.card(ctx, 12);
+        LinearLayout card = ReportKit.card(ctx, 12);
 
         // Header row (tap to toggle)
         LinearLayout header = new LinearLayout(ctx);
@@ -819,7 +729,7 @@ public final class ReportRenderers {
         header.setFocusable(true);
         header.setMinimumHeight(UiKit.dp(ctx, 40));
 
-        TextView title = UiKit.h2(ctx, "Data Sources (" + sources.size() + ")");
+        TextView title = ReportKit.title(ctx, "Data Sources (" + sources.size() + ")");
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
         header.addView(title);
 
@@ -839,7 +749,7 @@ public final class ReportRenderers {
 
         final TextView chevron = new TextView(ctx);
         chevron.setText("Show ▾");
-        chevron.setTextColor(UiKit.GREEN);
+        chevron.setTextColor(ReportKit.BLUE);
         chevron.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         chevron.setTypeface(Typeface.DEFAULT_BOLD);
         header.addView(chevron);
@@ -860,7 +770,7 @@ public final class ReportRenderers {
                 HealthSources.Source s = sources.get(i);
                 if (i > 0) {
                     View div = new View(ctx);
-                    div.setBackgroundColor(UiKit.BORDER);
+                    div.setBackgroundColor(ReportKit.LINE);
                     LinearLayout.LayoutParams dv = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1);
                     dv.topMargin = UiKit.dp(ctx, 7);
                     dv.bottomMargin = UiKit.dp(ctx, 7);
@@ -898,7 +808,8 @@ public final class ReportRenderers {
         name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         name.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         top.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        top.addView(UiKit.pill(ctx, s.status != null ? s.status : "Unknown", s.tone()));
+        top.addView(ReportKit.badge(ctx, s.status != null ? s.status : "Unknown",
+                s.tone() == HealthSources.TONE_OK ? "good" : s.tone() == HealthSources.TONE_WARN ? "warn" : s.tone() == HealthSources.TONE_BAD ? "bad" : "plain"));
         row.addView(top);
 
         if (s.notes != null) {
@@ -1093,34 +1004,24 @@ public final class ReportRenderers {
 
     public static void renderClaims(Context ctx, LinearLayout root, Models.ReportRow row, boolean wide) {
         JSONObject x = row.data != null ? row.data : new JSONObject();
-        JSONArray cases = x.optJSONArray("cases");
-        if (cases == null) {
-            renderGenericCard(ctx, root, Models.humanLabel(row.reportType), x);
+        JSONArray casesArr = x.optJSONArray("cases");
+        if (casesArr == null) {
+            renderGeneric(ctx, root, "claims", row, wide);
             return;
         }
-        double expected = 0;
-        int wait = 0, appr = 0, paid = 0;
-        for (int i = 0; i < cases.length(); i++) {
-            JSONObject c = cases.optJSONObject(i);
-            if (c == null) continue;
-            if (Models.isFiniteDouble(c.opt("expected"))) expected += c.optDouble("expected");
-            String st = c.optString("status", "");
-            if ("waiting".equalsIgnoreCase(st)) wait++;
-            else if ("approved".equalsIgnoreCase(st)) appr++;
-            else if ("paid".equalsIgnoreCase(st)) paid++;
-        }
-        addKpiGrid(ctx, root, Arrays.<View>asList(
-                UiKit.kpiCard(ctx, "Expected", Models.fmtUsd(expected), cases.length() + " cases", 0),
-                UiKit.kpiCard(ctx, "Waiting", String.valueOf(wait), null, UiKit.WARN_FG),
-                UiKit.kpiCard(ctx, "Approved", String.valueOf(appr), null, UiKit.GREEN),
-                UiKit.kpiCard(ctx, "Paid", String.valueOf(paid), null, UiKit.GOOD_FG)
-        ), wide ? 4 : 2, 8);
-
-        LinearLayout listCard = UiKit.card(ctx, 14);
-        listCard.addView(UiKit.h2(ctx, "Cases"));
-        UiKit.addGap(ctx, listCard, 8);
-        GenericRenderer.renderInto(ctx, listCard, "cases", cases, 0);
-        root.addView(listCard, UiKit.matchWrap(UiKit.dp(ctx, 10)));
+        // PB-289 v2.6.2: legacy claims board as KPI cards + one clean table.
+        ReportKit.LaneState ls = ReportKit.state("claims", row);
+        List<JSONObject> cases = ReportDesign.objs(casesArr);
+        ReportKit.add(ctx, root, ReportKit.kpiGrid(ctx, ReportDesign.casesKpis(cases), wide));
+        LinearLayout sec = ReportKit.section(ctx, "CASES", "Claims board", ReportKit.items(cases.size(), "record"));
+        ReportKit.TableOpts o = new ReportKit.TableOpts();
+        o.name = "claims board";
+        o.unit = "cases";
+        o.filter = r -> r.opt("status");
+        sec.addView(ReportKit.table(ctx, "claims-board", cases,
+                ReportDesign.cols(cases, new String[]{"status"}, ReportDesign.types("expected", "money")), o, ls, wide), ReportKit.top(ctx, 10));
+        ReportKit.add(ctx, root, sec);
+        ReportKit.add(ctx, root, ReportKit.more(ctx, "More details", ReportKit.without(x, ReportKit.set("cases", "images")), ls, wide));
     }
 
     // ---- 5b. CLAIMS AND PAYOUTS (UA) v2: united_pay_claims_v2 ---------------
@@ -1154,122 +1055,126 @@ public final class ReportRenderers {
             "reason", "trip", "flight", "pairing", "case", "case_name"};
     private static final String[] CLAIM_PILL_KEYS = {"status", "severity", "state", "verdict", "flag"};
 
-    public static void renderClaimsV2(Context ctx, LinearLayout root, Models.ReportRow row, boolean wide,
-                                      boolean isNewestV2, ClaimsUiState st, ClaimActions actions) {
+    public static void renderClaimsV2(final Context ctx, LinearLayout root, Models.ReportRow row, final boolean wide,
+                                      boolean isNewestV2, final ClaimsUiState st, final ClaimActions actions) {
+        // PB-289 v2.6.2: United-style KPI cards, the animated Active / Archived toggle, a
+        // per-view snapshot and a searchable / filterable / sortable claims table with
+        // the Archive / Restore move button on each row (newest v2 report only).
         JSONObject x = row.data != null ? row.data : new JSONObject();
-        Models.ClaimsView v = Models.claimsView(row, isNewestV2);
+        final Models.ClaimsView v = Models.claimsView(row, isNewestV2);
         String side = st.side;
         boolean archivedSide = Models.SIDE_ARCHIVED.equals(side);
+        ReportKit.LaneState ls = ReportKit.state("claims", row);
 
         // 1. Always-visible SNAPSHOT
-        LinearLayout snap = UiKit.card(ctx, 14);
+        View snap = ReportKit.kpiGrid(ctx, ReportDesign.claimsKpis(v), wide);
         snap.setContentDescription("Claims snapshot");
-        snap.addView(UiKit.eyebrow(ctx, "SNAPSHOT", UiKit.GREEN));
-        snap.addView(UiKit.h2(ctx, "Claims and payouts at a glance"));
-        List<View> kpis = new ArrayList<>();
-        kpis.add(UiKit.kpiCard(ctx, "Total claimed", Models.usdOrDash(v.totalClaimed), "Active + Archived", 0));
-        kpis.add(UiKit.kpiCard(ctx, "Total paid", Models.usdOrDash(v.totalPaid), "Active + Archived", UiKit.GOOD_FG));
-        kpis.add(UiKit.kpiCard(ctx, "Active · open / unpaid", Models.usdOrDash(v.activeAmount), claimsN(v.activeCount), UiKit.WARN_FG));
-        kpis.add(UiKit.kpiCard(ctx, "Archived · paid", Models.usdOrDash(v.archivedAmount), claimsN(v.archivedCount), UiKit.GREEN));
-        int extras = 0;
-        for (Models.ClaimsSummaryExtra e : v.summary.extra) {
-            if (extras++ >= 8) break;
-            Double amt = Models.claimAmount(e.value);
-            String val = Models.isMoneyKey(e.key) && amt != null ? Models.fmtUsd(amt)
-                    : Models.isFiniteDouble(e.value) ? Models.fmtNum(((Number) e.value).doubleValue(), 2)
-                    : DisplayText.of(e.value);
-            kpis.add(UiKit.kpiCard(ctx, e.label, val, null, 0));
-        }
-        addKpiGrid(ctx, snap, kpis, wide ? 4 : 2, 8);
-        root.addView(snap, UiKit.matchWrap(0));
+        ReportKit.add(ctx, root, snap);
 
         // 2. Segmented slider toggle: Active (N) | Archived (M)
-        root.addView(claimsSegment(ctx, side, v.active.size(), v.archived.size(), actions),
-                UiKit.matchWrap(UiKit.dp(ctx, 12)));
+        ReportKit.add(ctx, root, claimsSegment(ctx, side, v.active.size(), v.archived.size(), actions));
 
         // 3. Per-view snapshot (always live from that folder's rows)
-        LinearLayout vs = UiKit.card(ctx, 14);
+        List<ReportDesign.Kpi> vk = new ArrayList<>();
+        if (archivedSide) {
+            vk.add(new ReportDesign.Kpi("Amount requested", Models.fmtUsd(v.archivedRequested), "Sum of amount claimed", "navy", "req"));
+            vk.add(new ReportDesign.Kpi("Amount paid", Models.fmtUsd(v.archivedPaid), "Sum of amount paid", "em", "paid"));
+            vk.add(new ReportDesign.Kpi("Archived items", ReportDesign.count(v.archived.size()), "Verified paid", "sky", "n"));
+        } else {
+            vk.add(new ReportDesign.Kpi("Amount requested", Models.fmtUsd(v.activeRequested), "Sum of amount claimed", "navy", "req"));
+            vk.add(new ReportDesign.Kpi("Active items", ReportDesign.count(v.active.size()), "Open / unpaid", "amb", "n"));
+        }
+        View vs = ReportKit.kpiGrid(ctx, vk, wide ? vk.size() : 2);
         vs.setContentDescription(archivedSide ? "Archived view snapshot" : "Active view snapshot");
         vs.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        vs.addView(UiKit.eyebrow(ctx, archivedSide ? "ARCHIVED VIEW" : "ACTIVE VIEW", archivedSide ? UiKit.GREEN : UiKit.WARN_FG));
-        List<View> vk = new ArrayList<>();
-        if (archivedSide) {
-            vk.add(UiKit.kpiCard(ctx, "Amount requested", Models.fmtUsd(v.archivedRequested), "Sum of amount claimed", 0));
-            vk.add(UiKit.kpiCard(ctx, "Amount paid", Models.fmtUsd(v.archivedPaid), "Sum of amount paid", UiKit.GOOD_FG));
-            vk.add(UiKit.kpiCard(ctx, "Archived items", Models.fmtNum(v.archived.size(), 0), "Verified paid", 0));
-        } else {
-            vk.add(UiKit.kpiCard(ctx, "Amount requested", Models.fmtUsd(v.activeRequested), "Sum of amount claimed", 0));
-            vk.add(UiKit.kpiCard(ctx, "Active items", Models.fmtNum(v.active.size(), 0), "Open / unpaid", 0));
-        }
-        addKpiGrid(ctx, vs, vk, wide ? vk.size() : 2, 8);
-        root.addView(vs, UiKit.matchWrap(UiKit.dp(ctx, 12)));
+        ReportKit.add(ctx, root, vs);
 
-        // 4. Row list for the selected side
+        // 4. Claims table for the selected side
         List<Models.ClaimRow> list = v.side(side);
-        LinearLayout panel = UiKit.card(ctx, 14);
-        panel.addView(UiKit.h2(ctx, archivedSide ? "Archived claims" : "Active claims"));
-        panel.addView(UiKit.muted(ctx, (archivedSide ? "Verified paid" : "Open, unpaid or not yet verified")
-                + " · " + claimsN(list.size())));
+        LinearLayout panel = ReportKit.section(ctx, archivedSide ? "ARCHIVED" : "ACTIVE",
+                archivedSide ? "Archived claims" : "Active claims",
+                (archivedSide ? "Verified paid" : "Open, unpaid or not yet verified") + " · " + claimsN(list.size()));
         boolean errOnRow = false;
         if (st.errFingerprint != null) {
             for (Models.ClaimRow c : list) if (st.errFingerprint.equals(c.fingerprint)) { errOnRow = true; break; }
         }
-        if (st.errMessage != null && !errOnRow) {
-            TextView err = claimErrText(ctx, st.errMessage);
-            panel.addView(err, UiKit.matchWrap(UiKit.dp(ctx, 8)));
-        }
+        if (st.errMessage != null && !errOnRow) panel.addView(claimErrText(ctx, st.errMessage), ReportKit.top(ctx, 8));
         if (list.isEmpty()) {
-            TextView empty = UiKit.muted(ctx, archivedSide
+            TextView empty = ReportKit.muted(ctx, archivedSide
                     ? "No archived claims yet. Verified paid claims will appear here."
                     : "No active claims. Everything open has been paid and verified.");
             empty.setGravity(Gravity.CENTER);
             empty.setPadding(UiKit.dp(ctx, 8), UiKit.dp(ctx, 18), UiKit.dp(ctx, 8), UiKit.dp(ctx, 12));
             panel.addView(empty, UiKit.matchWrap(0));
         } else {
-            List<String> cols = new ArrayList<>();
-            for (Models.ClaimRow c : list) {
-                Iterator<String> it = c.row.keys();
-                while (it.hasNext()) { String k = it.next(); if (!cols.contains(k)) cols.add(k); }
-            }
-            String dir = archivedSide ? "restore" : "archive";
-            for (int i = 0; i < list.size(); i++) {
-                Models.ClaimRow c = list.get(i);
-                String err = st.errMessage != null && c.fingerprint != null && c.fingerprint.equals(st.errFingerprint)
-                        ? st.errMessage : null;
-                panel.addView(claimRowCard(ctx, c, cols, wide, v.movable ? dir : null, st.busyFingerprint, err, actions),
-                        UiKit.matchWrap(UiKit.dp(ctx, i == 0 ? 10 : 8)));
-            }
+            final java.util.IdentityHashMap<JSONObject, Models.ClaimRow> byRow = new java.util.IdentityHashMap<>();
+            List<JSONObject> rows = new ArrayList<>();
+            for (Models.ClaimRow c : list) { byRow.put(c.row, c); rows.add(c.row); }
+            final String dir = v.movable ? (archivedSide ? "restore" : "archive") : null;
+            ReportKit.TableOpts o = new ReportKit.TableOpts();
+            o.name = archivedSide ? "archived claims" : "active claims";
+            o.unit = "claims";
+            o.placeholder = "Search flight, type, confirmation, notes…";
+            o.filter = r -> r.opt("status");
+            String tk = findClaimTitle(rows.get(0));
+            o.titleKey = tk != null ? tk : null;
+            if (dir != null) o.extra = r -> claimMoveBox(ctx, byRow.get(r), dir, st, wide, actions);
+            panel.addView(ReportKit.table(ctx, "claims-" + side, rows,
+                    ReportDesign.cols(rows, ReportDesign.CLAIM_PREFER, ReportDesign.claimTypes()), o, ls, wide), ReportKit.top(ctx, 10));
         }
-        root.addView(panel, UiKit.matchWrap(UiKit.dp(ctx, 12)));
+        ReportKit.add(ctx, root, panel);
 
-        // 5. Highlights / Notes, then anything else the bot sent ("More")
+        // 5. Highlights / Notes, then anything else the bot sent ("More details")
         String[][] notes = {{"highlights", "Highlights"}, {"notes", "Notes"}};
         for (String[] n : notes) {
             Object nv = x.opt(n[0]);
-            if (nv == null || nv == JSONObject.NULL) continue;
-            if (nv instanceof String && ((String) nv).isEmpty()) continue;
+            if (ReportDesign.blank(nv)) continue;
             if (nv instanceof JSONArray && ((JSONArray) nv).length() == 0) continue;
-            LinearLayout nc = UiKit.card(ctx, 14);
-            nc.addView(UiKit.h2(ctx, n[1]));
-            UiKit.addGap(ctx, nc, 6);
-            richText(ctx, nc, n[0], nv);
-            root.addView(nc, UiKit.matchWrap(UiKit.dp(ctx, 12)));
+            LinearLayout nc = ReportKit.section(ctx, "CLAIMS", n[1], null);
+            LinearLayout b = ReportKit.vbox(ctx);
+            ReportKit.any(ctx, b, n[0], nv, 0, ls, wide);
+            nc.addView(b, ReportKit.top(ctx, 8));
+            ReportKit.add(ctx, root, nc);
         }
         JSONObject more = new JSONObject();
         Iterator<String> it = x.keys();
         while (it.hasNext()) {
             String k = it.next();
             Object mv = x.opt(k);
-            if (Models.CLAIMS_KNOWN.contains(k) || mv == null || mv == JSONObject.NULL) continue;
+            if (Models.CLAIMS_KNOWN.contains(k) || mv == null || mv == JSONObject.NULL || "images".equals(k)) continue;
             try { more.put(k, mv); } catch (Exception ignored) {}
         }
-        if (more.length() > 0) {
-            LinearLayout mc = UiKit.card(ctx, 14);
-            mc.addView(UiKit.h2(ctx, "More"));
-            UiKit.addGap(ctx, mc, 8);
-            GenericRenderer.renderInto(ctx, mc, "more", more, 0);
-            root.addView(mc, UiKit.matchWrap(UiKit.dp(ctx, 12)));
-        }
+        ReportKit.add(ctx, root, ReportKit.more(ctx, "More details", more, ls, wide));
+    }
+
+    /** Archive / Restore button (and a row error) for one claim row. */
+    private static View claimMoveBox(Context ctx, final Models.ClaimRow c, final String dir, ClaimsUiState st,
+                                     boolean wide, final ClaimActions actions) {
+        if (c == null || c.fingerprint == null) return null;
+        LinearLayout box = ReportKit.vbox(ctx);
+        String err = st.errMessage != null && c.fingerprint.equals(st.errFingerprint) ? st.errMessage : null;
+        if (err != null) box.addView(claimErrText(ctx, err), UiKit.matchWrap(0));
+        String busyFp = st.busyFingerprint;
+        boolean busy = c.fingerprint.equals(busyFp);
+        boolean archive = "archive".equals(dir);
+        String label = busy ? (archive ? "Archiving…" : "Restoring…") : (archive ? "Archive" : "Restore · Move to Active");
+        TextView btn = ReportKit.button(ctx, label, !archive);
+        btn.setEnabled(busyFp == null);
+        if (busyFp != null) btn.setAlpha(busy ? 0.85f : 0.5f);
+        btn.setContentDescription(busy ? label : (archive ? "Archive this claim" : "Restore this claim, move to Active"));
+        final int idx = c.sourceIndex;
+        final String fp = c.fingerprint;
+        btn.setOnClickListener(vw -> {
+            vw.setEnabled(false);
+            actions.onClaimMove(dir, idx, fp);
+        });
+        LinearLayout br = ReportKit.hbox(ctx);
+        br.setGravity(Gravity.END);
+        br.addView(btn, new LinearLayout.LayoutParams(
+                wide ? ViewGroup.LayoutParams.WRAP_CONTENT : ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        box.addView(br, UiKit.matchWrap(err != null ? UiKit.dp(ctx, 6) : 0));
+        return box;
     }
 
     private static String claimsN(double c) {
@@ -1303,10 +1208,10 @@ public final class ReportRenderers {
                                       String rightText, int archivedN, String unit, final SideListener listener) {
         final int pad = UiKit.dp(ctx, 4);
         final FrameLayout track = new FrameLayout(ctx);
-        track.setBackground(UiKit.roundRect(UiKit.NEUTRAL_BG, UiKit.BORDER, UiKit.dp(ctx, 1), UiKit.dp(ctx, 24)));
+        track.setBackground(UiKit.roundRect(ReportKit.BG2, ReportKit.LINE, UiKit.dp(ctx, 1), UiKit.dp(ctx, 24)));
         track.setPadding(pad, pad, pad, pad);
         final View thumb = new View(ctx);
-        thumb.setBackground(UiKit.roundRect(UiKit.NAVY, UiKit.NAVY, 0, UiKit.dp(ctx, 20)));
+        thumb.setBackground(UiKit.roundRect(ReportKit.BLUE, ReportKit.BLUE, 0, UiKit.dp(ctx, 20)));
         track.addView(thumb, new FrameLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT));
 
         LinearLayout segs = new LinearLayout(ctx);
@@ -1368,7 +1273,7 @@ public final class ReportRenderers {
 
     private static void styleSeg(Context ctx, TextView t, boolean on) {
         t.setSelected(on);
-        t.setTextColor(on ? Color.WHITE : UiKit.NAVY);
+        t.setTextColor(on ? Color.WHITE : ReportKit.NAVY);
     }
 
     private static String findClaimTitle(JSONObject row) {
@@ -1500,12 +1405,13 @@ public final class ReportRenderers {
         r.setOrientation(LinearLayout.HORIZONTAL);
         r.setGravity(Gravity.CENTER_VERTICAL);
         TextView k = UiKit.muted(ctx, label);
+        k.setTextColor(ReportKit.MUT);
         LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.45f);
         klp.rightMargin = UiKit.dp(ctx, 8);
         r.addView(k, klp);
         TextView v = new TextView(ctx);
         v.setText(value);
-        v.setTextColor(UiKit.TEXT);
+        v.setTextColor(money ? ReportKit.NAVY : ReportKit.INK);
         v.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         v.setGravity(Gravity.END);
         if (money) v.setTypeface(Typeface.DEFAULT_BOLD);
@@ -1598,51 +1504,27 @@ public final class ReportRenderers {
         JSONObject s = x.optJSONObject("summary");
         if (s == null) s = new JSONObject();
 
-        // 1. KPI snapshot (web: Settlements at a glance)
-        LinearLayout snap = UiKit.card(ctx, 14);
+        // 1. KPI snapshot (PB-289: United-style KPI cards; counts are counts, totals are money)
+        ReportKit.LaneState ls = ReportKit.state("settlements", row);
+        View snap = ReportKit.kpiGrid(ctx, ReportDesign.settlementsKpis(x), wide);
         snap.setContentDescription("Settlements snapshot");
-        snap.addView(UiKit.eyebrow(ctx, "ROBO 2", UiKit.GREEN));
-        snap.addView(UiKit.h2(ctx, "Settlements at a glance"));
-        double est = 0, paid = 0;
-        boolean hasEst = false, hasPaid = false;
-        int filed = 0, pending = 0, paidN = 0;
-        for (JSONObject c : cases) {
-            Double e = settleNum(c.opt("estimated_amount")), p = settleNum(c.opt("paid_amount"));
-            if (e != null) { est += e; hasEst = true; }
-            if (p != null) { paid += p; hasPaid = true; }
-            String status = Models.settleNorm(c.optString("status", ""));
-            if (status.equals("filed")) filed++;
-            else if (status.equals("pending")) pending++;
-            else if (status.equals("paid")) paidN++;
-        }
-        List<View> kpis = new ArrayList<>();
-        kpis.add(UiKit.kpiCard(ctx, "Cases", Models.fmtNum(pick(s, "total_cases", cases.size()), 0), null, 0));
-        kpis.add(UiKit.kpiCard(ctx, "Filed", Models.fmtNum(pick(s, "filed", filed), 0), null, UiKit.WARN_FG));
-        kpis.add(UiKit.kpiCard(ctx, "Pending", Models.fmtNum(pick(s, "pending", pending), 0), null, UiKit.WARN_FG));
-        kpis.add(UiKit.kpiCard(ctx, "Paid", Models.fmtNum(pick(s, "paid", paidN), 0), null, UiKit.GOOD_FG));
-        Double estTotal = settleNum(s.opt("estimated_total")), paidTotal = settleNum(s.opt("paid_total"));
-        kpis.add(UiKit.kpiCard(ctx, "Estimated total",
-                Models.usdOrDash(estTotal != null ? estTotal : hasEst ? Double.valueOf(est) : null), null, 0));
-        kpis.add(UiKit.kpiCard(ctx, "Paid total",
-                Models.usdOrDash(paidTotal != null ? paidTotal : hasPaid ? Double.valueOf(paid) : null), null, UiKit.GOOD_FG));
-        addKpiGrid(ctx, snap, kpis, wide ? 3 : 2, 8);
-        root.addView(snap, UiKit.matchWrap(0));
+        ReportKit.add(ctx, root, snap);
 
         // 2. Active / Archives toggle with live counts
         List<Models.SettleItem> items = Models.settleItems(x);
         int[] counts = Models.settleCounts(items, st.states);
         boolean archivedSide = Models.SIDE_ARCHIVED.equals(st.side);
-        root.addView(segmentToggle(ctx, st.side, "Active", counts[0], "Archives", counts[1], "settlement",
-                actions::onSettleSide), UiKit.matchWrap(UiKit.dp(ctx, 12)));
+        ReportKit.add(ctx, root, segmentToggle(ctx, st.side, "Active", counts[0], "Archives", counts[1], "settlement",
+                actions::onSettleSide));
 
         // 3. Card list for the selected side
         List<Models.SettleItem> list = Models.settleSide(items, st.states, st.side);
-        LinearLayout panel = UiKit.card(ctx, 14);
-        panel.addView(UiKit.h2(ctx, archivedSide ? "Archives" : "Active settlements"));
-        panel.addView(UiKit.muted(ctx, Models.fmtNum(list.size(), 0) + " item" + (list.size() == 1 ? "" : "s")
-                + (counts[2] > 0 ? " · " + counts[2] + " deleted" : "")
-                + "  ·  " + (archivedSide ? "Swipe right to restore, left to delete"
-                : "Swipe right to archive, left to delete")));
+        LinearLayout panel = ReportKit.section(ctx, archivedSide ? "ARCHIVES" : "ROBO 2",
+                archivedSide ? "Archives" : "Active settlements",
+                Models.fmtNum(list.size(), 0) + " item" + (list.size() == 1 ? "" : "s")
+                        + (counts[2] > 0 ? " · " + counts[2] + " deleted" : ""));
+        panel.addView(ReportKit.muted(ctx, archivedSide ? "Swipe right to restore, left to delete"
+                : "Swipe right to archive, left to delete"), ReportKit.top(ctx, 4));
         if (list.isEmpty()) {
             TextView empty = UiKit.muted(ctx, archivedSide
                     ? "Nothing archived yet. Swipe a settlement right to archive it."
@@ -1671,34 +1553,35 @@ public final class ReportRenderers {
                 panel.addView(rowView, UiKit.matchWrap(UiKit.dp(ctx, i == 0 ? 10 : 8)));
             }
         }
-        root.addView(panel, UiKit.matchWrap(UiKit.dp(ctx, 12)));
+        ReportKit.add(ctx, root, panel);
 
         // 4. Notes
         Object nv = x.opt("notes");
         if (nv != null && nv != JSONObject.NULL && !(nv instanceof String && ((String) nv).trim().isEmpty())) {
-            LinearLayout nc = UiKit.card(ctx, 14);
-            nc.addView(UiKit.h2(ctx, "Notes"));
-            UiKit.addGap(ctx, nc, 6);
-            richText(ctx, nc, "notes", nv);
-            root.addView(nc, UiKit.matchWrap(UiKit.dp(ctx, 12)));
+            LinearLayout nc = ReportKit.section(ctx, "ROBO 2", "Notes", null);
+            LinearLayout nb = ReportKit.vbox(ctx);
+            ReportKit.any(ctx, nb, "notes", nv, 0, ls, wide);
+            nc.addView(nb, ReportKit.top(ctx, 8));
+            ReportKit.add(ctx, root, nc);
         }
 
         // 5. Report details (collapsed; archived / deleted rows hidden)
         JSONObject rest = Models.settleDetails(x, st.states);
         if (rest.length() > 0) {
-            LinearLayout dc = UiKit.card(ctx, 14);
-            TextView head = UiKit.h2(ctx, (st.detailsOpen ? "\u25BE  " : "\u25B8  ") + "Report details");
+            LinearLayout dc = ReportKit.card(ctx);
+            TextView head = ReportKit.text(ctx, (st.detailsOpen ? "\u25BE  " : "\u25B8  ") + "Report details", 14.5f, ReportKit.NAVY, true);
             head.setClickable(true);
             head.setFocusable(true);
             head.setContentDescription("Report details, " + (st.detailsOpen ? "expanded" : "collapsed"));
             head.setOnClickListener(v -> actions.onToggleDetails());
             dc.addView(head);
-            dc.addView(UiKit.muted(ctx, "Robo 2's section lists · archived and deleted items hidden"));
+            dc.addView(ReportKit.muted(ctx, "Robo 2's section lists · archived and deleted items hidden"));
             if (st.detailsOpen) {
-                UiKit.addGap(ctx, dc, 8);
-                GenericRenderer.renderInto(ctx, dc, "details", rest, 0);
+                LinearLayout db = ReportKit.vbox(ctx);
+                ReportKit.any(ctx, db, "details", rest, 0, ls, wide);
+                dc.addView(db, ReportKit.top(ctx, 8));
             }
-            root.addView(dc, UiKit.matchWrap(UiKit.dp(ctx, 12)));
+            ReportKit.add(ctx, root, dc);
         }
     }
 
@@ -1717,7 +1600,7 @@ public final class ReportRenderers {
         JSONObject r = it.row;
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(UiKit.roundRect(UiKit.CARD, UiKit.BORDER, UiKit.dp(ctx, 1), UiKit.dp(ctx, 12)));
+        card.setBackground(UiKit.roundRect(Color.WHITE, ReportKit.LINE, UiKit.dp(ctx, 1), UiKit.dp(ctx, 12)));
         int p = UiKit.dp(ctx, 12);
         card.setPadding(p, p, p, p);
 
@@ -1729,7 +1612,7 @@ public final class ReportRenderers {
         titles.setOrientation(LinearLayout.VERTICAL);
         TextView tv = new TextView(ctx);
         tv.setText(DisplayText.cleanString(nameOr(r)));
-        tv.setTextColor(UiKit.TEXT);
+        tv.setTextColor(ReportKit.NAVY);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         titles.addView(tv);
@@ -1741,7 +1624,8 @@ public final class ReportRenderers {
         if (it.section != null) {
             TextView sec = new TextView(ctx);
             sec.setText(it.section.toUpperCase(Locale.US));
-            sec.setTextColor(0xFF624ACC);
+            sec.setTextColor(ReportKit.BLUE);
+            sec.setLetterSpacing(0.06f);
             sec.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
             sec.setTypeface(Typeface.DEFAULT_BOLD);
             titles.addView(sec);
@@ -1752,7 +1636,7 @@ public final class ReportRenderers {
             LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             plp.leftMargin = UiKit.dp(ctx, 8);
-            top.addView(UiKit.pill(ctx, DisplayText.cleanString(status), Models.settlePillTone(status)), plp);
+            top.addView(ReportKit.badge(ctx, DisplayText.cleanString(status)), plp);
         }
         card.addView(top);
 
@@ -1768,7 +1652,7 @@ public final class ReportRenderers {
             if ("deadline".equals(f[0]) && v instanceof String && !soonLimit.isEmpty()
                     && ((String) v).compareTo(st.today) >= 0 && ((String) v).compareTo(soonLimit) <= 0) {
                 TextView val = (TextView) kv.getChildAt(1);
-                val.setTextColor(UiKit.BAD_FG);
+                val.setTextColor(ReportKit.BAD);
                 val.setTypeface(Typeface.DEFAULT_BOLD);
             }
             cells.add(kv);
@@ -1855,7 +1739,7 @@ public final class ReportRenderers {
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         b.setTypeface(Typeface.DEFAULT_BOLD);
         b.setTextColor(color);
-        b.setBackground(UiKit.roundRect(UiKit.CARD, UiKit.BORDER, UiKit.dp(ctx, 1), UiKit.dp(ctx, 16)));
+        b.setBackground(UiKit.roundRect(Color.WHITE, ReportKit.PILL_LINE, UiKit.dp(ctx, 1), UiKit.dp(ctx, 10)));
         b.setMinHeight(UiKit.dp(ctx, 36));
         b.setMinimumHeight(UiKit.dp(ctx, 36));
         b.setMinWidth(0);
@@ -1866,67 +1750,332 @@ public final class ReportRenderers {
         return b;
     }
 
-    // ---- 6. USAGE -----------------------------------------------------------
+    // ---- 6. USAGE OPS (PB-289) ----------------------------------------------
+    // Weekly usage as KPI cards (used / cap as %, reset, bots, proposals), status card,
+    // daily trend stacked bars, bots with share bars, proposal cards, leaderboards.
+    // Percentages are always %, never $.
+
+    private static final String[] USAGE_KNOWN = {"used", "cap", "reset", "as_of", "status_summary", "data_notes",
+            "bots", "proposals", "daily_trend_this_week", "daily_trend_last_7_days", "routine_leaderboard_this_week",
+            "routine_leaderboard_last_30_days", "last_7_days_by_bot", "last_30_days_by_bot", "window_snapshots", "images"};
 
     public static void renderUsage(Context ctx, LinearLayout root, Models.ReportRow row, boolean wide) {
         JSONObject x = row.data != null ? row.data : new JSONObject();
-        double used = Models.isFiniteDouble(x.opt("used")) ? x.optDouble("used") : 0;
-        double cap = Models.isFiniteDouble(x.opt("cap")) ? x.optDouble("cap") : 100;
-        int pct = cap > 0 ? (int) Math.round(Math.min(100, Math.max(0, (used / cap) * 100.0))) : 0;
+        ReportKit.LaneState ls = ReportKit.state("usage", row);
+        ReportKit.add(ctx, root, ReportKit.kpiGrid(ctx, ReportDesign.usageKpis(x), wide));
 
-        LinearLayout hero = UiKit.darkHeroCard(ctx, 16);
-        hero.addView(UiKit.eyebrow(ctx, "WEEKLY USAGE", UiKit.LIME));
-        TextView big = new TextView(ctx);
-        big.setText(Models.fmtNum(used, 1) + " / " + Models.fmtNum(cap, 0) + "  (" + pct + "%)");
-        big.setTextColor(Color.WHITE);
-        big.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
-        big.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-        big.setPadding(0, UiKit.dp(ctx, 4), 0, UiKit.dp(ctx, 8));
-        hero.addView(big);
-
-        ProgressBar pb = new ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal);
-        pb.setMax(100);
-        pb.setProgress(pct);
-        pb.getProgressDrawable().setColorFilter(pct >= 85 ? 0xFFF87171 : UiKit.LIME, android.graphics.PorterDuff.Mode.SRC_IN);
-        hero.addView(pb, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(ctx, 10)));
-
-        String reset = Models.optStringOrNull(x, "reset");
-        if (reset != null) {
-            TextView rt = new TextView(ctx);
-            rt.setText("Resets " + Models.fmtStamp(reset));
-            rt.setTextColor(UiKit.MUTED_LIGHT);
-            rt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-            rt.setPadding(0, UiKit.dp(ctx, 6), 0, 0);
-            hero.addView(rt);
-        }
-        root.addView(hero, UiKit.matchWrap(0));
-
-        JSONArray proposals = x.optJSONArray("proposals");
-        if (proposals != null && proposals.length() > 0) {
-            LinearLayout pc = UiKit.card(ctx, 14);
-            pc.addView(UiKit.h2(ctx, "Top proposals"));
-            UiKit.addGap(ctx, pc, 8);
-            GenericRenderer.renderInto(ctx, pc, "proposals", proposals, 0);
-            root.addView(pc, UiKit.matchWrap(UiKit.dp(ctx, 10)));
-        }
-
-        JSONArray bots = x.optJSONArray("bots");
-        if (bots != null && bots.length() > 0) {
-            List<JSONObject> sorted = new ArrayList<>();
-            for (int i = 0; i < bots.length(); i++) {
-                JSONObject b = bots.optJSONObject(i);
-                if (b != null) sorted.add(b);
+        if (!ReportDesign.blank(x.opt("status_summary")) || !ReportDesign.blank(x.opt("data_notes"))) {
+            LinearLayout c = ReportKit.section(ctx, "USAGE OPS", "Status", null);
+            LinearLayout b = ReportKit.vbox(ctx);
+            if (!ReportDesign.blank(x.opt("status_summary"))) ReportKit.any(ctx, b, "status_summary", x.opt("status_summary"), 0, ls, wide);
+            c.addView(b, ReportKit.top(ctx, 6));
+            if (!ReportDesign.blank(x.opt("data_notes"))) {
+                LinearLayout n = ReportKit.vbox(ctx);
+                n.setBackground(UiKit.roundRect(ReportKit.BG2, ReportKit.LINE, UiKit.dp(ctx, 1), UiKit.dp(ctx, 10)));
+                n.setPadding(UiKit.dp(ctx, 11), UiKit.dp(ctx, 8), UiKit.dp(ctx, 11), UiKit.dp(ctx, 8));
+                n.addView(ReportKit.eyebrow(ctx, "Data notes", ReportKit.MUT));
+                ReportKit.any(ctx, n, "data_notes", x.opt("data_notes"), 0, ls, wide);
+                c.addView(n, ReportKit.top(ctx, 10));
             }
-            Collections.sort(sorted, Comparator.comparingDouble((JSONObject b) -> b.optDouble("share", 0)).reversed());
-            LinearLayout bc = UiKit.card(ctx, 14);
-            bc.addView(UiKit.h2(ctx, "Usage by bot"));
-            UiKit.addGap(ctx, bc, 8);
-            for (int i = 0; i < sorted.size(); i++) {
-                JSONObject b = sorted.get(i);
-                bc.addView(GenericRenderer.stackedRecordCard(ctx, b, 1), UiKit.matchWrap(i == 0 ? 0 : UiKit.dp(ctx, 8)));
-            }
-            root.addView(bc, UiKit.matchWrap(UiKit.dp(ctx, 10)));
+            ReportKit.add(ctx, root, c);
         }
+
+        View t1 = trendCard(ctx, x.optJSONArray("daily_trend_this_week"), "This week", ls, wide);
+        View t2 = trendCard(ctx, x.optJSONArray("daily_trend_last_7_days"), "Last 7 days", ls, wide);
+        pairOrStack(ctx, root, t1, t2, wide);
+
+        List<JSONObject> bots = ReportDesign.objs(x.optJSONArray("bots"));
+        if (!bots.isEmpty()) {
+            LinearLayout c = ReportKit.section(ctx, "BOTS", "Usage by bot", ReportKit.items(bots.size(), "bot"));
+            boolean tier = false;
+            for (JSONObject b : bots) if (!ReportDesign.blank(b.opt("load_tier"))) { tier = true; break; }
+            ReportKit.TableOpts o = usageOpts(ctx, bots, "bots");
+            if (tier) { o.filter = r -> r.opt("load_tier"); o.filterName = "Load tier"; }
+            o.sortCol = "share";
+            o.sortDir = -1;
+            o.titleKey = "bot";
+            c.addView(ReportKit.table(ctx, "usage-bots", bots, ReportDesign.usageCols(bots,
+                    new String[]{"bot", "share", "bot_pct", "routines_pct", "chats_pct", "state", "load_tier", "top_routine", "last_active"}),
+                    o, ls, wide), ReportKit.top(ctx, 10));
+            ReportKit.add(ctx, root, c);
+        }
+
+        List<JSONObject> props = ReportDesign.objs(x.optJSONArray("proposals"));
+        if (!props.isEmpty()) {
+            LinearLayout c = ReportKit.section(ctx, "SAVINGS", "Proposals", ReportKit.items(props.size(), "proposal"));
+            for (int i = 0; i < props.size(); i++) c.addView(proposalCard(ctx, props.get(i), i + 1, ls, wide), ReportKit.top(ctx, 10));
+            ReportKit.add(ctx, root, c);
+        }
+
+        View b1 = usageBoard(ctx, x, "routine_leaderboard_this_week", "Routine leaderboard · this week", "ROUTINES", new String[]{"rank", "routine", "bot"}, ls, wide);
+        View b2 = usageBoard(ctx, x, "routine_leaderboard_last_30_days", "Routine leaderboard · last 30 days", "ROUTINES", new String[]{"rank", "routine", "bot"}, ls, wide);
+        pairOrStack(ctx, root, b1, b2, wide);
+        ReportKit.add(ctx, root, usageBoard(ctx, x, "last_7_days_by_bot", "Last 7 days by bot", "BOTS", new String[]{"bot", "share"}, ls, wide));
+        ReportKit.add(ctx, root, usageBoard(ctx, x, "last_30_days_by_bot", "Last 30 days by bot", "BOTS", new String[]{"bot", "share"}, ls, wide));
+        ReportKit.add(ctx, root, usageBoard(ctx, x, "window_snapshots", "Window snapshots", "WINDOWS", new String[]{}, ls, wide));
+        ReportKit.add(ctx, root, ReportKit.more(ctx, "More details", ReportKit.without(x, ReportKit.set(USAGE_KNOWN)), ls, wide));
+    }
+
+    private static void pairOrStack(Context ctx, LinearLayout root, View a, View b, boolean wide) {
+        if (a == null && b == null) return;
+        if (wide && a != null && b != null) {
+            LinearLayout row = new LinearLayout(ctx);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setBaselineAligned(false);
+            row.addView(a, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.leftMargin = UiKit.dp(ctx, 12);
+            row.addView(b, lp);
+            ReportKit.add(ctx, root, row);
+        } else {
+            ReportKit.add(ctx, root, a);
+            ReportKit.add(ctx, root, b);
+        }
+    }
+
+    private static ReportKit.TableOpts usageOpts(final Context ctx, final List<JSONObject> rows, String name) {
+        ReportKit.TableOpts o = new ReportKit.TableOpts();
+        o.name = name;
+        o.empty = "No rows in this report.";
+        double top = 0;
+        for (JSONObject r : rows) { Double d = ReportDesign.shareNum(r); if (d != null) top = Math.max(top, d); }
+        final double max = top > 0 ? top : 100;
+        // Share cell: the real % label plus a bar scaled to the largest share in the table.
+        o.cells.put("share", r -> {
+            LinearLayout c = ReportKit.vbox(ctx);
+            TextView t = ReportKit.text(ctx, ReportDesign.shareText(r), 12.5f, ReportKit.INK, true);
+            t.setGravity(Gravity.END);
+            c.addView(t, UiKit.matchWrap(0));
+            Double d = ReportDesign.shareNum(r);
+            c.addView(ReportKit.bar(ctx, d == null ? 0 : d / max * 100, "sky"),
+                    new LinearLayout.LayoutParams(UiKit.dp(ctx, 90), ViewGroup.LayoutParams.WRAP_CONTENT));
+            c.setGravity(Gravity.END);
+            return c;
+        });
+        return o;
+    }
+
+    private static View usageBoard(Context ctx, JSONObject x, String key, String title, String eyebrow, String[] prefer,
+                                   ReportKit.LaneState ls, boolean wide) {
+        List<JSONObject> rows = ReportDesign.objs(x.optJSONArray(key));
+        if (rows.isEmpty()) return null;
+        LinearLayout c = ReportKit.section(ctx, eyebrow, title, ReportKit.items(rows.size(), "row"));
+        ReportKit.TableOpts o = usageOpts(ctx, rows, title.toLowerCase(Locale.US));
+        c.addView(ReportKit.table(ctx, "usage-" + key, rows, ReportDesign.usageCols(rows, prefer), o, ls, wide), ReportKit.top(ctx, 10));
+        return c;
+    }
+
+    private static View proposalCard(Context ctx, JSONObject p, int rank, ReportKit.LaneState ls, boolean wide) {
+        LinearLayout c = ReportKit.vbox(ctx);
+        c.setBackground(UiKit.roundRect(ReportKit.ROW_ALT, ReportKit.LINE, UiKit.dp(ctx, 1), UiKit.dp(ctx, 12)));
+        c.setPadding(UiKit.dp(ctx, 12), UiKit.dp(ctx, 11), UiKit.dp(ctx, 12), UiKit.dp(ctx, 11));
+        LinearLayout head = ReportKit.hbox(ctx);
+        head.setGravity(Gravity.TOP);
+        TextView n = ReportKit.text(ctx, String.valueOf(rank), 12, Color.WHITE, true);
+        n.setGravity(Gravity.CENTER);
+        n.setBackground(UiKit.roundRect(0xFF0F766E, Color.TRANSPARENT, 0, UiKit.dp(ctx, 11)));
+        head.addView(n, new LinearLayout.LayoutParams(UiKit.dp(ctx, 22), UiKit.dp(ctx, 22)));
+        TextView t = ReportKit.text(ctx, ReportDesign.blank(p.opt("proposal")) ? "Proposal" : DisplayText.cleanString(p.optString("proposal")),
+                14, ReportKit.NAVY, true);
+        LinearLayout.LayoutParams tlp = ReportKit.weight(1f);
+        tlp.leftMargin = UiKit.dp(ctx, 9);
+        head.addView(t, tlp);
+        Object ap = p.opt("approval_needed");
+        if (ap != null && ap != JSONObject.NULL) {
+            String lbl = Boolean.TRUE.equals(ap) ? "Approval needed" : Boolean.FALSE.equals(ap) ? "No approval needed" : DisplayText.of(ap);
+            String tone = Boolean.TRUE.equals(ap) ? "warn" : Boolean.FALSE.equals(ap) ? "good" : "plain";
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            blp.leftMargin = UiKit.dp(ctx, 8);
+            head.addView(ReportKit.badge(ctx, lbl, tone), blp);
+        }
+        c.addView(head);
+        Object sv = p.opt("savings");
+        c.addView(ReportKit.kv(ctx, "Savings", ReportDesign.blank(sv) ? ReportDesign.DASH
+                : Models.isFiniteDouble(sv) ? ReportDesign.pct(sv) : DisplayText.of(sv)), ReportKit.top(ctx, 6));
+        c.addView(ReportKit.kv(ctx, "Functionality cost", ReportDesign.blank(p.opt("functionality_cost")) ? ReportDesign.DASH
+                : DisplayText.of(p.opt("functionality_cost"))));
+        for (String[] k : new String[][]{{"expected_saving_note", "Expected saving"}, {"measured_evidence", "Measured evidence"}}) {
+            if (ReportDesign.blank(p.opt(k[0]))) continue;
+            LinearLayout nb = ReportKit.vbox(ctx);
+            nb.addView(ReportKit.eyebrow(ctx, k[1], ReportKit.MUT));
+            ReportKit.any(ctx, nb, k[0], p.opt(k[0]), 1, ls, wide);
+            c.addView(nb, ReportKit.top(ctx, 8));
+        }
+        JSONObject rest = ReportKit.without(p, ReportKit.set("proposal", "savings", "functionality_cost", "approval_needed",
+                "expected_saving_note", "measured_evidence"));
+        if (rest.length() > 0) {
+            LinearLayout rb = ReportKit.vbox(ctx);
+            ReportKit.kvList(ctx, rb, rest);
+            c.addView(rb, ReportKit.top(ctx, 6));
+        }
+        return c;
+    }
+
+    private static View trendCard(Context ctx, JSONArray list, String title, ReportKit.LaneState ls, boolean wide) {
+        final List<ReportDesign.TrendDay> days = ReportDesign.trend(list);
+        if (days.isEmpty()) return null;
+        LinearLayout c = ReportKit.section(ctx, "DAILY TREND", title,
+                ReportKit.items(days.size(), "day") + " · share of weekly usage");
+        ViewGroup legend = UiKit.flowRow(ctx, 12, 4);
+        legend.addView(legendItem(ctx, ReportKit.SKY, "Bots"));
+        legend.addView(legendItem(ctx, ReportKit.EM, "Routines"));
+        legend.addView(legendItem(ctx, ReportKit.AMB, "Chats"));
+        c.addView(legend, ReportKit.top(ctx, 8));
+        final TextView detail = ReportKit.note(ctx, "Tap a day for the bots / routines / chats split.");
+        ReportKit.TrendView tv = new ReportKit.TrendView(ctx, days);
+        tv.listener = i -> {
+            if (i < 0) { detail.setText("Tap a day for the bots / routines / chats split."); return; }
+            ReportDesign.TrendDay d = days.get(i);
+            detail.setText(d.label + " · Bots " + ReportDesign.pct(d.bot) + " · Routines " + ReportDesign.pct(d.routines)
+                    + " · Chats " + ReportDesign.pct(d.chats) + " · Total " + ReportDesign.pct(d.total));
+        };
+        c.addView(tv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(ctx, 190)));
+        c.addView(detail, ReportKit.top(ctx, 8));
+        // Data table (collapsed)
+        final String id = "trend-data:" + title;
+        final List<JSONObject> rows = ReportDesign.objs(list);
+        final LinearLayout data = ReportKit.vbox(ctx);
+        final TextView tog = ReportKit.text(ctx, "", 13, ReportKit.BLUE, true);
+        tog.setPadding(0, UiKit.dp(ctx, 10), 0, UiKit.dp(ctx, 2));
+        tog.setClickable(true);
+        final Runnable paint = () -> {
+            boolean open = ls.isOpen(id);
+            tog.setText((open ? "▾ " : "▸ ") + "Data table");
+            data.setVisibility(open ? View.VISIBLE : View.GONE);
+            if (open && data.getChildCount() == 0) {
+                ReportKit.TableOpts o = new ReportKit.TableOpts();
+                o.search = false;
+                o.stackedAlways = !wide;
+                o.titleKey = "day";
+                data.addView(ReportKit.table(ctx, "usage-trend-" + title, rows, ReportDesign.usageCols(rows, new String[]{"day"}), o, ls, wide));
+            }
+        };
+        tog.setOnClickListener(v -> { ls.toggle(id); paint.run(); });
+        c.addView(tog);
+        c.addView(data);
+        paint.run();
+        return c;
+    }
+
+    private static View legendItem(Context ctx, int color, String label) {
+        LinearLayout l = ReportKit.hbox(ctx);
+        View sw = new View(ctx);
+        sw.setBackground(UiKit.roundRect(color, Color.TRANSPARENT, 0, UiKit.dp(ctx, 3)));
+        l.addView(sw, new LinearLayout.LayoutParams(UiKit.dp(ctx, 10), UiKit.dp(ctx, 10)));
+        TextView t = ReportKit.text(ctx, label, 11.5f, ReportKit.MUT, false);
+        t.setPadding(UiKit.dp(ctx, 5), 0, 0, 0);
+        l.addView(t);
+        return l;
+    }
+
+    // ---- 5d. PRIVACY SCRUBBER (PB-289) ---------------------------------------
+    // KPI cards from the *_count fields, executive summary, what changed, the three
+    // removal sections as tables with status pills, all tracked sites with search +
+    // status filter, and every unknown key in a tidy "More details" (never raw JSON).
+
+    public static void renderPrivacy(Context ctx, LinearLayout root, Models.ReportRow row, boolean wide) {
+        JSONObject x = row.data != null ? row.data : new JSONObject();
+        ReportKit.LaneState ls = ReportKit.state("privacy", row);
+        final int start = root.getChildCount();
+        List<ReportDesign.Kpi> k = ReportDesign.privacyKpis(x);
+        if (!k.isEmpty()) ReportKit.add(ctx, root, ReportKit.kpiGrid(ctx, k, wide));
+
+        boolean hasMeta = !ReportDesign.blank(x.opt("report_date")) || !ReportDesign.blank(x.opt("last_rescan_date"));
+        if (!ReportDesign.blank(x.opt("executive_summary")) || !ReportDesign.blank(x.opt("household_scope")) || hasMeta) {
+            LinearLayout c = ReportKit.section(ctx, "PRIVACY SCRUBBER", "Executive summary", null);
+            if (hasMeta) {
+                ViewGroup meta = UiKit.flowRow(ctx, 18, 6);
+                if (!ReportDesign.blank(x.opt("report_date"))) meta.addView(metaItem(ctx, "Report date", ReportDesign.date(x.opt("report_date"))));
+                if (!ReportDesign.blank(x.opt("last_rescan_date"))) meta.addView(metaItem(ctx, "Last rescan", ReportDesign.date(x.opt("last_rescan_date"))));
+                c.addView(meta, ReportKit.top(ctx, 8));
+            }
+            if (!ReportDesign.blank(x.opt("executive_summary"))) {
+                LinearLayout b = ReportKit.vbox(ctx);
+                ReportKit.any(ctx, b, "executive_summary", x.opt("executive_summary"), 0, ls, wide);
+                c.addView(b, ReportKit.top(ctx, 10));
+            }
+            if (!ReportDesign.blank(x.opt("household_scope"))) {
+                LinearLayout n = ReportKit.vbox(ctx);
+                n.setBackground(UiKit.roundRect(ReportKit.BG2, ReportKit.LINE, UiKit.dp(ctx, 1), UiKit.dp(ctx, 10)));
+                n.setPadding(UiKit.dp(ctx, 11), UiKit.dp(ctx, 8), UiKit.dp(ctx, 11), UiKit.dp(ctx, 8));
+                n.addView(ReportKit.eyebrow(ctx, "Household scope", ReportKit.MUT));
+                ReportKit.any(ctx, n, "household_scope", x.opt("household_scope"), 0, ls, wide);
+                c.addView(n, ReportKit.top(ctx, 10));
+            }
+            ReportKit.add(ctx, root, c);
+        }
+
+        Object ch = x.opt("changes_since_last_report");
+        if (!ReportDesign.blank(ch) && !(ch instanceof JSONArray && ((JSONArray) ch).length() == 0)) {
+            LinearLayout c = ReportKit.section(ctx, "WHAT CHANGED", "Changes since last report", null);
+            LinearLayout b = ReportKit.vbox(ctx);
+            ReportKit.any(ctx, b, "changes_since_last_report", ch, 0, ls, wide);
+            c.addView(b, ReportKit.top(ctx, 8));
+            ReportKit.add(ctx, root, c);
+        }
+
+        for (String[] sec : ReportDesign.PRIVACY_SECTIONS) {
+            JSONArray arr = x.optJSONArray(sec[0]);
+            if (arr == null) continue;
+            List<JSONObject> list = ReportDesign.objs(arr);
+            LinearLayout c = ReportKit.section(ctx, sec[2], sec[1], ReportKit.items(list.size(), "item"));
+            ReportKit.TableOpts o = new ReportKit.TableOpts();
+            o.name = sec[1].toLowerCase(Locale.US);
+            o.unit = "items";
+            o.empty = "Nothing in this section.";
+            o.titleKey = "site";
+            boolean hasStatus = false;
+            for (JSONObject r : list) if (!ReportDesign.blank(r.opt("status"))) { hasStatus = true; break; }
+            if (hasStatus) o.filter = r -> r.opt("status");
+            c.addView(ReportKit.table(ctx, "privacy-" + sec[0], list,
+                    ReportDesign.cols(list, sec[3].split(","), ReportDesign.privacyTypes()), o, ls, wide), ReportKit.top(ctx, 10));
+            ReportKit.add(ctx, root, c);
+        }
+
+        List<JSONObject> sites = ReportDesign.objs(x.optJSONArray("sites"));
+        if (!sites.isEmpty()) {
+            LinearLayout c = ReportKit.section(ctx, "SITES", "All tracked sites", ReportKit.items(sites.size(), "site"));
+            ReportKit.TableOpts o = new ReportKit.TableOpts();
+            o.name = "sites";
+            o.unit = "sites";
+            o.placeholder = "Search site, status, next action…";
+            o.filter = r -> r.opt("status");
+            o.sortCol = "site";
+            o.sortDir = 1;
+            o.titleKey = "site";
+            c.addView(ReportKit.table(ctx, "privacy-sites", sites,
+                    ReportDesign.cols(sites, new String[]{"site", "status", "last_check", "next_action"}, ReportDesign.privacyTypes()),
+                    o, ls, wide), ReportKit.top(ctx, 10));
+            ReportKit.add(ctx, root, c);
+        }
+
+        ReportKit.add(ctx, root, ReportKit.more(ctx, "More details",
+                ReportKit.without(x, unionImages(ReportDesign.privacyKnown(x))), ls, wide));
+        if (root.getChildCount() == start) {
+            LinearLayout c = ReportKit.card(ctx);
+            c.addView(ReportKit.muted(ctx, "This report has no fields yet."));
+            ReportKit.add(ctx, root, c);
+        }
+    }
+
+    private static Set<String> unionImages(Set<String> s) {
+        Set<String> o = new HashSet<>(s);
+        o.add("images");
+        return o;
+    }
+
+    private static View metaItem(Context ctx, String label, String value) {
+        LinearLayout l = ReportKit.vbox(ctx);
+        l.addView(ReportKit.text(ctx, label.toUpperCase(Locale.US), 10, ReportKit.MUT, true));
+        l.addView(ReportKit.text(ctx, value, 13.5f, ReportKit.NAVY, true));
+        return l;
+    }
+
+    // ---- generic (PB-289): any other non-stock report ----------------------------
+
+    public static void renderGeneric(Context ctx, LinearLayout root, String lane, Models.ReportRow row, boolean wide) {
+        ReportKit.LaneState ls = ReportKit.state(lane == null ? "generic" : lane, row);
+        ReportKit.generic(ctx, root, row.data, ReportKit.set("images"), ls, wide);
     }
 
     // ---- 7 & 8. UNITED / PRIVACY / GENERIC ----------------------------------

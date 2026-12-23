@@ -636,7 +636,7 @@ public class ParserTest {
             ok("settle.swipe.directionLock", sw.contains("Math.abs(dx) > Math.abs(dy) * 1.2f") && sw.contains("requestDisallowInterceptTouchEvent(true)"));
             ok("settle.swipe.snapBack", sw.contains("translationX(0)"));
             ok("settle.swipe.colors", sw.contains("ARCHIVE_COLOR") && sw.contains("RESTORE_COLOR") && sw.contains("DELETE_COLOR"));
-            ok("settle.version", mf.contains("android:versionCode=\"11\"") && mf.contains("android:versionName=\"2.6.1\""));
+            ok("settle.version", mf.contains("android:versionCode=\"12\"") && mf.contains("android:versionName=\"2.6.2\""));
             ok("settle.noWebView", !sw.contains("android.webkit") && !rr.contains("android.webkit"));
         }
 
@@ -758,7 +758,7 @@ public class ParserTest {
         {
             String ma2 = new String(java.nio.file.Files.readAllBytes(new java.io.File("src/space/appplayground/app/MainActivity.java").toPath()), "UTF-8");
             String rr2 = new String(java.nio.file.Files.readAllBytes(new java.io.File("src/space/appplayground/app/ReportRenderers.java").toPath()), "UTF-8");
-            ok("wired.offersScreen", ma2.contains("OffersScreen.build(this, selectedRow, cardsToday, wide, offersState)"));
+            ok("wired.offersScreen", ma2.contains("OffersScreen.build(this, selectedRow, cardsToday, wide, offersState, cardsHeader)"));
             ok("wired.visibleTypes", ma2.contains("Models.visibleReportTypes(laneId, rows)") && ma2.contains("← Active / Archived claims"));
             ok("wired.lifeCard", rr2.contains("buildLifeCard(ctx, le)") && rr2.contains("\"Life expectancy & how to extend it\""));
             ok("wired.noData", rr2.contains("\"No data yet: \""));

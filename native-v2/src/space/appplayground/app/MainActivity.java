@@ -1729,7 +1729,7 @@ public class MainActivity extends Activity {
                 // no competing "Pay" pill. A legacy report opened from the archive gets a way back.
                 if (selectedRow != null && !UnitedModel.isUnitedPay(selectedRow)) {
                     ViewGroup chips = UiKit.flowRow(this, 6, 5);
-                    Button backToLedger = smallFilterChip("← Pay & Flights", false);
+                    Button backToLedger = smallFilterChip("← Pay & Flights", false, true);
                     backToLedger.setOnClickListener(v -> {
                         activeReportType = UnitedModel.PAY_TYPE;
                         selectedRow = UnitedModel.unitedDefault(rows);
@@ -1761,7 +1761,7 @@ public class MainActivity extends Activity {
                 ViewGroup chips = UiKit.flowRow(this, 6, 5);
                 for (final String tp : types) {
                     boolean active = selectedRow != null && tp.equals(selectedRow.reportType);
-                    Button b = smallFilterChip(Models.typeLabel(laneId, tp), active);
+                    Button b = smallFilterChip(Models.typeLabel(laneId, tp), active, "united".equals(laneId));
                     b.setOnClickListener(v -> {
                         activeReportType = tp;
                         for (Models.ReportRow r : rows) {
@@ -1774,26 +1774,17 @@ public class MainActivity extends Activity {
                 }
                 ctrlWrap.addView(chips);
                 page.addView(ctrlWrap);
-            } else if ("returns".equals(laneId)) {
-                ViewGroup chips = UiKit.flowRow(this, 6, 5);
-                for (final String rf : new String[]{"All", "Open", "In transit", "Awaiting refund", "Refunded"}) {
-                    Button b = smallFilterChip(rf, rf.equals(activeReturnFilter));
-                    b.setOnClickListener(v -> {
-                        activeReturnFilter = rf;
-                        renderReportDetailScreen(laneId);
-                    });
-                    chips.addView(b);
-                }
-                ctrlWrap.addView(chips);
-                page.addView(ctrlWrap);
             }
+            // PB-289: Return Track status filters (with counts), search and sort live in the returns table.
         }
 
         // Special virtualized ListView screen for Credit Card Max (2,790+ offers!)
         if ("cards".equals(laneId)) {
             String cardsToday = laneToday.containsKey(laneId) ? laneToday.get(laneId)
                     : (lanesState != null ? lanesState.today : "");
-            View cardsView = OffersScreen.build(this, selectedRow, cardsToday, wide, offersState);
+            View cardsHeader = ReportKit.header(this, laneId, rows, selectedRow, ReportKit.state(laneId, selectedRow),
+                    Models.newestOfType(rows, selectedRow.reportType), r -> openLaneRow(laneId, r));
+            View cardsView = OffersScreen.build(this, selectedRow, cardsToday, wide, offersState, cardsHeader);
             cardsView.setPadding(pad, UiKit.dp(this, 10), pad, 0);
             page.addView(cardsView, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -1807,8 +1798,29 @@ public class MainActivity extends Activity {
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(pad, UiKit.dp(this, 10), pad, UiKit.dp(this, 24));
 
-        // Optional rollup metrics banner
-        if (selectedRow.metrics != null && selectedRow.metrics.length() > 0) {
+        // PB-289 v2.6.2: United-style lane header strip ("Last updated" pill + collapsible
+        // "Earlier reports & archive (N)") on every non-stock lane except the United ledger.
+        boolean designLane = !"stock".equals(laneId) && !"united".equals(laneId);
+        if (designLane) {
+            body.addView(ReportKit.header(this, laneId, rows, selectedRow, ReportKit.state(laneId, selectedRow),
+                    Models.newestOfType(rows, selectedRow.reportType), r -> openLaneRow(laneId, r)), UiKit.matchWrap(0));
+        }
+
+        // Optional rollup metrics banner (PB-289: clean table for non-stock lanes)
+        if (designLane && selectedRow.metrics != null && selectedRow.metrics.length() > 0) {
+            ReportKit.LaneState rls = ReportKit.state(laneId, selectedRow);
+            LinearLayout mCard = ReportKit.section(this, "ROLLUP",
+                    Models.fmtDay(selectedRow.from) + " – " + Models.fmtDay(selectedRow.to),
+                    ReportDesign.count(selectedRow.count) + " reports · last snapshot in this period");
+            LinearLayout mb = ReportKit.vbox(this);
+            ReportKit.any(this, mb, "metrics", selectedRow.metrics, 0, rls, wide);
+            if (selectedRow.flags != null && selectedRow.flags.length() > 0) {
+                mb.addView(ReportKit.eyebrow(this, "Key flags", ReportKit.MUT), ReportKit.top(this, 12));
+                ReportKit.any(this, mb, "flags", selectedRow.flags, 0, rls, wide);
+            }
+            mCard.addView(mb, ReportKit.top(this, 8));
+            ReportKit.add(this, body, mCard);
+        } else if (selectedRow.metrics != null && selectedRow.metrics.length() > 0) {
             LinearLayout mCard = UiKit.card(this, 14);
             mCard.addView(UiKit.eyebrow(this, "ROLLUP SUMMARY", UiKit.GREEN));
             mCard.addView(UiKit.h2(this, selectedRow.displayDate() + " · " + selectedRow.count + " reports"));
@@ -1921,9 +1933,12 @@ public class MainActivity extends Activity {
                             Models.humanLabel(selectedRow.reportType), selectedRow.data);
                 }
                 break;
+            case "privacy":
+                // PB-289 v2.6.2: dedicated Privacy Scrubber screen (KPIs, summary, tables).
+                ReportRenderers.renderPrivacy(this, body, selectedRow, wide);
+                break;
             default:
-                ReportRenderers.renderGenericCard(this, body,
-                        Models.humanLabel(selectedRow.reportType), selectedRow.data);
+                ReportRenderers.renderGeneric(this, body, laneId, selectedRow, wide);
                 break;
         }
 
@@ -1936,6 +1951,15 @@ public class MainActivity extends Activity {
             pendingDetailScrollY = -1;
             sv.post(() -> sv.scrollTo(0, y));
         }
+    }
+
+    /** PB-289: open another report of the lane from the header archive / notice. */
+    private void openLaneRow(String laneId, Models.ReportRow r) {
+        if (r == null) return;
+        selectedRow = r;
+        activeReportType = r.reportType;
+        renderReportDetailScreen(laneId);
+        markCurrentReadIfNeeded(laneId, r);
     }
 
     private Models.ReportRow pickInitialRow(String laneId, List<Models.ReportRow> rows) {
@@ -2162,15 +2186,36 @@ public class MainActivity extends Activity {
     }
 
     private Button smallFilterChip(String text, boolean active) {
+        return smallFilterChip(text, active, false);
+    }
+
+    /** legacyLook = the exact v2.6.1 chip (United lane keeps its v2.6.1 controls). */
+    private Button smallFilterChip(String text, boolean active, boolean legacyLook) {
         Button b = new Button(this);
         b.setText(text);
         b.setAllCaps(false);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        b.setTextColor(active ? Color.WHITE : UiKit.NAVY);
+        if (legacyLook) {
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            b.setTextColor(active ? Color.WHITE : UiKit.NAVY);
+            b.setBackground(UiKit.roundRect(
+                    active ? UiKit.NAVY : UiKit.CARD,
+                    active ? UiKit.NAVY : UiKit.BORDER,
+                    UiKit.dp(this, 1), UiKit.dp(this, 14)));
+            b.setPadding(UiKit.dp(this, 11), UiKit.dp(this, 4), UiKit.dp(this, 11), UiKit.dp(this, 4));
+            b.setMinHeight(UiKit.dp(this, 32));
+            b.setMinimumHeight(UiKit.dp(this, 32));
+            return b;
+        }
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        // PB-289: United ledger tab look (blue when active). Stock never uses these chips;
+        // the United lane passes legacyLook so it stays exactly as in v2.6.1.
+        b.setTextColor(active ? Color.WHITE : ReportKit.NAVY);
         b.setBackground(UiKit.roundRect(
-                active ? UiKit.NAVY : UiKit.CARD,
-                active ? UiKit.NAVY : UiKit.BORDER,
+                active ? ReportKit.BLUE : Color.WHITE,
+                active ? ReportKit.BLUE : ReportKit.PILL_LINE,
                 UiKit.dp(this, 1), UiKit.dp(this, 14)));
+        b.setStateListAnimator(null);
         b.setPadding(UiKit.dp(this, 11), UiKit.dp(this, 4), UiKit.dp(this, 11), UiKit.dp(this, 4));
         b.setMinHeight(UiKit.dp(this, 32));
         b.setMinimumHeight(UiKit.dp(this, 32));
@@ -2891,6 +2936,15 @@ public class MainActivity extends Activity {
         body.setPadding(pad, UiKit.dp(this, 10), pad, UiKit.dp(this, 24));
         String today = laneToday.containsKey("travel") ? laneToday.get("travel")
                 : (lanesState != null ? lanesState.today : "");
+        // PB-289 v2.6.2: United-style header + KPI strip (trips, risk flags, conflicts, briefs)
+        // on the overview. Briefs keep their own hero; the briefs archive stays in TravelScreen.
+        if (selectedRow != null && !TravelModel.isBrief(selectedRow)) {
+            body.addView(ReportKit.header(this, "travel", new ArrayList<Models.ReportRow>(), selectedRow,
+                    ReportKit.state("travel", selectedRow), null, r -> openLaneRow("travel", r)), UiKit.matchWrap(0));
+            UiKit.addGap(this, body, 12);
+            body.addView(ReportKit.kpiGrid(this, ReportDesign.travelKpis(rows), wide), UiKit.matchWrap(0));
+            UiKit.addGap(this, body, 12);
+        }
         TravelScreen.render(this, body, rows, selectedRow, travelState, today, wide, new TravelScreen.Actions() {
             @Override public void onView(String view) {
                 travelState.view = "archive".equals(view) ? "archive" : "overview";

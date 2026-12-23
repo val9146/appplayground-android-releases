@@ -42,11 +42,12 @@ import java.util.Map;
 public final class OffersScreen {
     private OffersScreen() {}
 
-    // Palette (same hex values as the web).
-    static final int NAVY = 0xFF1E3A5F, CREAM = 0xFFFFFAF5, LINE = 0xFFE5E7EB, BLUE_BAR = 0xFF3B82F6,
-            GREEN_BAR = 0xFF10B981, GREEN_HEAD = 0xFF065F46, WARN_BG = 0xFFFEF2F2, WARN_FG = 0xFF991B1B,
-            ORANGE_BG = 0xFFFFF7ED, ORANGE_FG = 0xFF9A3412, GREEN_BG = 0xFFECFDF5, GREEN_FG = 0xFF065F46,
-            BLUE_BG = 0xFFEFF6FF, BLUE_FG = 0xFF1E3A8A, SLATE = 0xFF334155, SLATE_MUTED = 0xFF64748B;
+    // PB-289 v2.6.2: United Day / Light palette (web .rp --ul-*).
+    static final int NAVY = 0xFF002244, CREAM = 0xFFF8FAFC, LINE = 0xFFE2E8F0, BLUE_BAR = 0xFF0284C7,
+            GREEN_BAR = 0xFF059669, GREEN_HEAD = 0xFF047857, WARN_BG = 0xFFFEF2F2, WARN_FG = 0xFFB91C1C,
+            ORANGE_BG = 0xFFFFFBEB, ORANGE_FG = 0xFFB45309, GREEN_BG = 0xFFECFDF5, GREEN_FG = 0xFF047857,
+            BLUE_BG = 0xFFF0F9FF, BLUE_FG = 0xFF0369A1, SLATE = 0xFF475569, SLATE_MUTED = 0xFF64748B,
+            INK = 0xFF0F172A, BLUE = 0xFF005DAA, BG2 = 0xFFF1F5F9;
 
     /** Owner UI state kept by MainActivity across re-renders (refresh, rotation of fold). */
     public static final class State {
@@ -180,6 +181,12 @@ public final class OffersScreen {
 
     // ---- screen ------------------------------------------------------------------
     public static View build(final Context ctx, final Models.ReportRow row, String today, final boolean wide, final State st) {
+        return build(ctx, row, today, wide, st, null);
+    }
+
+    /** PB-289: laneHeader (United-style header strip + archive) is the first list header. */
+    public static View build(final Context ctx, final Models.ReportRow row, String today, final boolean wide, final State st,
+                             View laneHeader) {
         st.follow(row != null ? row.key : null);
         final JSONObject x = row != null && row.data != null ? row.data : new JSONObject();
         final boolean v2 = row != null && Offers.isV2(row.reportType);
@@ -193,7 +200,7 @@ public final class OffersScreen {
 
         // Fixed search bar (outside the ListView: focus is never lost while typing).
         LinearLayout bar = UiKit.card(ctx, 10);
-        bar.setBackground(UiKit.roundRect(Color.WHITE, LINE, UiKit.dp(ctx, 1), UiKit.dp(ctx, 14)));
+        bar.setBackground(UiKit.roundRect(Color.WHITE, LINE, UiKit.dp(ctx, 1), UiKit.dp(ctx, 16)));
         LinearLayout top = new LinearLayout(ctx);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
@@ -213,7 +220,7 @@ public final class OffersScreen {
         count.setTextColor(Color.WHITE);
         count.setTypeface(Typeface.DEFAULT_BOLD);
         count.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        count.setBackground(UiKit.roundRect(NAVY, NAVY, 0, UiKit.dp(ctx, 14)));
+        count.setBackground(UiKit.roundRect(BLUE, BLUE, 0, UiKit.dp(ctx, 14)));
         count.setPadding(UiKit.dp(ctx, 11), UiKit.dp(ctx, 5), UiKit.dp(ctx, 11), UiKit.dp(ctx, 5));
         count.setContentDescription("Filtered count");
         row2.addView(count);
@@ -240,6 +247,7 @@ public final class OffersScreen {
         lv.setClipToPadding(false);
         lv.setPadding(0, UiKit.dp(ctx, 8), 0, UiKit.dp(ctx, 24));
         lv.setItemsCanFocus(true);
+        if (laneHeader != null) lv.addHeaderView(spaced(ctx, laneHeader, 0), null, false);
         for (View h : headerViews(ctx, row, x, v2, items, ref, wide)) lv.addHeaderView(h, null, false);
         final List<Entry> data = new ArrayList<>();
         final Adapter adapter = new Adapter(ctx, data, ref, wide);
@@ -344,27 +352,18 @@ public final class OffersScreen {
         head.setBackground(hb);
         int p = UiKit.dp(ctx, 14);
         head.setPadding(p, p, p, p);
-        View accent = new View(ctx);
-        accent.setBackground(UiKit.roundRect(NAVY, NAVY, 0, UiKit.dp(ctx, 2)));
-        head.addView(accent, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(ctx, 4)));
+        head.addView(ReportKit.eyebrow(ctx, v2 ? "REWARDS OFFERS" : "CARD-LINKED OFFERS"));
         TextView title = new TextView(ctx);
         title.setText(v2 ? orDefault(txt(x, "title"), "Rewards Offers Report") : "Credit Card Max offers");
         title.setTextColor(NAVY);
         title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, wide ? 24 : 20);
-        title.setPadding(0, UiKit.dp(ctx, 10), 0, 0);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, wide ? 19 : 17);
+        title.setPadding(0, UiKit.dp(ctx, 3), 0, UiKit.dp(ctx, 3));
         head.addView(title);
-        View rule = new View(ctx);
-        rule.setBackgroundColor(NAVY);
-        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(UiKit.dp(ctx, 64), UiKit.dp(ctx, 3));
-        rp.topMargin = UiKit.dp(ctx, 6);
-        rp.bottomMargin = UiKit.dp(ctx, 6);
-        head.addView(rule, rp);
         TextView sub = new TextView(ctx);
         sub.setText(v2 ? orDefault(txt(x, "subtitle"), Offers.DEFAULT_SUBTITLE) : "Card-linked offers · legacy table view");
         sub.setTextColor(SLATE);
-        sub.setTypeface(Typeface.DEFAULT_BOLD);
-        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         head.addView(sub);
         List<String> meta = new ArrayList<>();
         if (v2) {
@@ -388,64 +387,27 @@ public final class OffersScreen {
         if (v2 && !txt(x, "warning_note").isEmpty()) {
             LinearLayout w = new LinearLayout(ctx);
             w.setOrientation(LinearLayout.VERTICAL);
-            w.setBackground(UiKit.roundRect(WARN_BG, 0xFFFECACA, UiKit.dp(ctx, 1), UiKit.dp(ctx, 12)));
+            w.setBackground(UiKit.roundRect(0xFFFFFBEB, 0xFFFDE68A, UiKit.dp(ctx, 1), UiKit.dp(ctx, 12)));
             w.setPadding(p, UiKit.dp(ctx, 11), p, UiKit.dp(ctx, 11));
             TextView wt = new TextView(ctx);
             wt.setText("HEADS UP");
-            wt.setTextColor(WARN_FG);
+            wt.setTextColor(0xFFB45309);
             wt.setTypeface(Typeface.DEFAULT_BOLD);
             wt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
             wt.setLetterSpacing(0.08f);
             w.addView(wt);
             TextView wb = new TextView(ctx);
             wb.setText(txt(x, "warning_note"));
-            wb.setTextColor(WARN_FG);
+            wb.setTextColor(0xFF92400E);
             wb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
             wb.setPadding(0, UiKit.dp(ctx, 3), 0, 0);
             w.addView(wb);
             out.add(spaced(ctx, w, 10));
         }
 
-        List<View> tiles = new ArrayList<>();
-        if (v2) {
-            JSONObject s = x.optJSONObject("summary");
-            if (s != null) {
-                String a = nice(s.opt("groups_retained")), b = nice(s.opt("card_level_rows")), c = nice(s.opt("activation_status"));
-                if (!a.isEmpty()) tiles.add(tile(ctx, ORANGE_BG, ORANGE_FG, a, "Cashback offer / issuer groups retained"));
-                if (!b.isEmpty()) tiles.add(tile(ctx, GREEN_BG, GREEN_FG, b, "Eligible card-level rows"));
-                if (!c.isEmpty()) tiles.add(tile(ctx, BLUE_BG, BLUE_FG, c, "Activation / sync status"));
-                Iterator<String> it = s.keys();
-                int extra = 0;
-                while (it.hasNext() && extra < 6) {
-                    String k = it.next();
-                    if (k.equals("groups_retained") || k.equals("card_level_rows") || k.equals("activation_status")) continue;
-                    String v = nice(s.opt(k));
-                    if (v.isEmpty()) continue;
-                    tiles.add(tile(ctx, 0xFFF8FAFC, NAVY, v, Models.humanLabel(k)));
-                    extra++;
-                }
-            }
-        } else {
-            int[] k = Offers.legacyKpis(items, ref);
-            tiles.add(tile(ctx, ORANGE_BG, ORANGE_FG, fmt(k[0]), "Total offers"));
-            tiles.add(tile(ctx, GREEN_BG, GREEN_FG, fmt(k[1]), "Distinct merchants"));
-            tiles.add(tile(ctx, BLUE_BG, BLUE_FG, fmt(k[2]), "Distinct cards"));
-            tiles.add(tile(ctx, WARN_BG, WARN_FG, fmt(k[3]), "Expiring ≤7 days"));
-        }
-        if (!tiles.isEmpty()) {
-            LinearLayout grid = new LinearLayout(ctx);
-            grid.setOrientation(LinearLayout.VERTICAL);
-            int perRow = wide ? Math.min(4, tiles.size()) : (tiles.size() == 4 ? 2 : Math.min(3, tiles.size()));
-            for (int i = 0; i < tiles.size(); i += perRow) {
-                LinearLayout r = UiKit.gridRow(ctx, 8);
-                for (int j = 0; j < perRow; j++) {
-                    if (i + j < tiles.size()) UiKit.addGridCell(ctx, r, tiles.get(i + j), 8, j == 0);
-                    else UiKit.addGridSpacer(ctx, r, 8);
-                }
-                grid.addView(r, UiKit.matchWrap(i == 0 ? 0 : UiKit.dp(ctx, 8)));
-            }
-            out.add(spaced(ctx, grid, 10));
-        }
+        // PB-289: summary tiles are United-style KPI cards (counts are plain integers).
+        List<ReportDesign.Kpi> kpis = ReportDesign.cardsKpis(x, v2, v2 ? null : Offers.legacyKpis(items, ref));
+        if (!kpis.isEmpty()) out.add(spaced(ctx, ReportKit.kpiGrid(ctx, kpis, wide), 12));
         // Unknown top-level fields: one collapsed "More" card (never a raw dump).
         if (x != null) {
             final List<String> keys = new ArrayList<>();
@@ -457,33 +419,10 @@ public final class OffersScreen {
                 keys.add(k);
             }
             if (!keys.isEmpty()) {
-                final LinearLayout more = new LinearLayout(ctx);
-                more.setOrientation(LinearLayout.VERTICAL);
-                more.setBackground(UiKit.roundRect(Color.WHITE, LINE, UiKit.dp(ctx, 1), UiKit.dp(ctx, 12)));
-                more.setPadding(p, UiKit.dp(ctx, 10), p, UiKit.dp(ctx, 10));
-                final TextView mh = new TextView(ctx);
-                mh.setText("▸ More (" + keys.size() + ")");
-                mh.setTextColor(NAVY);
-                mh.setTypeface(Typeface.DEFAULT_BOLD);
-                more.addView(mh);
-                final TextView body = new TextView(ctx);
-                StringBuilder sb = new StringBuilder();
-                for (String k : keys) {
-                    if (sb.length() > 0) sb.append("\n\n");
-                    sb.append(Models.humanLabel(k)).append(": ").append(DisplayText.of(k, x.opt(k)));
-                }
-                body.setText(sb.toString());
-                body.setTextColor(SLATE);
-                body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-                body.setPadding(0, UiKit.dp(ctx, 6), 0, 0);
-                body.setVisibility(View.GONE);
-                more.addView(body);
-                more.setOnClickListener(v -> {
-                    boolean open = body.getVisibility() != View.VISIBLE;
-                    body.setVisibility(open ? View.VISIBLE : View.GONE);
-                    mh.setText((open ? "▾ More (" : "▸ More (") + keys.size() + ")");
-                });
-                out.add(spaced(ctx, more, 10));
+                JSONObject rest = new JSONObject();
+                for (String k : keys) try { rest.put(k, x.opt(k)); } catch (Exception ignored) {}
+                View more = ReportKit.more(ctx, "More details", rest, ReportKit.state("cards-more", row), wide);
+                if (more != null) out.add(spaced(ctx, more, 12));
             }
         }
         return out;
@@ -550,7 +489,9 @@ public final class OffersScreen {
 
     static void styleChip(Context ctx, Button b, boolean on) {
         b.setTextColor(on ? Color.WHITE : NAVY);
-        b.setBackground(UiKit.roundRect(on ? NAVY : Color.WHITE, on ? NAVY : 0xFFCBD5E1, UiKit.dp(ctx, 1), UiKit.dp(ctx, 16)));
+        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        b.setStateListAnimator(null);
+        b.setBackground(UiKit.roundRect(on ? BLUE : Color.WHITE, on ? BLUE : 0xFFCBD5E1, UiKit.dp(ctx, 1), UiKit.dp(ctx, 16)));
     }
 
     private static TextView groupLabel(Context ctx, String text) {
@@ -671,8 +612,8 @@ public final class OffersScreen {
                     TextView t = new TextView(ctx);
                     t.setText((e.type == T_ALLHEAD ? (e.open ? "▾ " : "▸ ") : "") + e.text);
                     t.setTextColor(e.bar == GREEN_BAR ? GREEN_HEAD : NAVY);
-                    t.setTypeface(Typeface.DEFAULT_BOLD);
-                    t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+                    t.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+                    t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
                     h.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
                     if (e.count >= 0) {
                         TextView n = new TextView(ctx);
@@ -680,7 +621,7 @@ public final class OffersScreen {
                         n.setTextColor(BLUE_FG);
                         n.setTypeface(Typeface.DEFAULT_BOLD);
                         n.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-                        n.setBackground(UiKit.roundRect(BLUE_BG, BLUE_BG, 0, UiKit.dp(ctx, 10)));
+                        n.setBackground(UiKit.roundRect(BLUE_BG, 0xFFBAE6FD, UiKit.dp(ctx, 1), UiKit.dp(ctx, 10)));
                         n.setPadding(UiKit.dp(ctx, 8), UiKit.dp(ctx, 2), UiKit.dp(ctx, 8), UiKit.dp(ctx, 2));
                         h.addView(n);
                     }
@@ -695,13 +636,14 @@ public final class OffersScreen {
                 case T_COLS: {
                     LinearLayout r = new LinearLayout(ctx);
                     r.setOrientation(LinearLayout.HORIZONTAL);
-                    r.setBackgroundColor(NAVY);
+                    r.setBackgroundColor(BG2);
                     for (String[] c : e.cols) {
                         TextView t = new TextView(ctx);
-                        t.setText(c[1]);
-                        t.setTextColor(Color.WHITE);
+                        t.setText(c[1].toUpperCase(java.util.Locale.US));
+                        t.setTextColor(SLATE);
                         t.setTypeface(Typeface.DEFAULT_BOLD);
-                        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                        t.setLetterSpacing(0.04f);
+                        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
                         t.setPadding(UiKit.dp(ctx, 8), UiKit.dp(ctx, 7), UiKit.dp(ctx, 8), UiKit.dp(ctx, 7));
                         r.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight(c[0])));
                     }
@@ -712,14 +654,14 @@ public final class OffersScreen {
                     t.setText(e.text);
                     t.setTextColor("src".equals(e.sub) ? SLATE_MUTED : SLATE);
                     t.setTextSize(TypedValue.COMPLEX_UNIT_SP, "src".equals(e.sub) ? 12.5f : 13.5f);
-                    t.setBackground(UiKit.roundRect(0xFFF8FAFC, 0xFFF8FAFC, 0, UiKit.dp(ctx, 10)));
+                    t.setBackground(UiKit.roundRect(BG2, LINE, UiKit.dp(ctx, 1), UiKit.dp(ctx, 10)));
                     t.setPadding(UiKit.dp(ctx, 11), UiKit.dp(ctx, 9), UiKit.dp(ctx, 11), UiKit.dp(ctx, 9));
                     return barred(e.bar, t, 8);
                 }
                 case T_NONE: {
-                    LinearLayout c = UiKit.card(ctx, 18);
+                    LinearLayout c = ReportKit.card(ctx, 18);
                     c.setGravity(Gravity.CENTER_HORIZONTAL);
-                    TextView t = UiKit.h2(ctx, "No offers match");
+                    TextView t = ReportKit.title(ctx, "No offers match");
                     t.setTextColor(NAVY);
                     c.addView(t);
                     TextView s = UiKit.muted(ctx, "Nothing matches your search and filters. Try fewer words or a wider filter.");
@@ -774,7 +716,7 @@ public final class OffersScreen {
                     h.cells = new TextView[e.cols.size()];
                     for (int i = 0; i < e.cols.size(); i++) {
                         TextView t = new TextView(ctx);
-                        t.setTextColor(i == 0 ? 0xFF0F172A : SLATE);
+                        t.setTextColor(i == 0 ? NAVY : INK);
                         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
                         if (i == 0) t.setTypeface(Typeface.DEFAULT_BOLD);
                         t.setPadding(UiKit.dp(ctx, 8), UiKit.dp(ctx, 7), UiKit.dp(ctx, 8), UiKit.dp(ctx, 7));
@@ -792,7 +734,7 @@ public final class OffersScreen {
                     h.merchant.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
                     h.box.addView(h.merchant);
                     h.offer = new TextView(ctx);
-                    h.offer.setTextColor(0xFF0F172A);
+                    h.offer.setTextColor(INK);
                     h.offer.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
                     h.offer.setPadding(0, UiKit.dp(ctx, 3), 0, 0);
                     h.box.addView(h.offer);
@@ -806,7 +748,7 @@ public final class OffersScreen {
                     h.box.addView(two);
                     h.meta = labeled(h.box);
                     h.more = new TextView(ctx);
-                    h.more.setTextColor(0xFF2563EB);
+                    h.more.setTextColor(BLUE);
                     h.more.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
                     h.more.setPadding(0, UiKit.dp(ctx, 4), 0, 0);
                     h.box.addView(h.more);
@@ -829,7 +771,7 @@ public final class OffersScreen {
                     t.setText(v.isEmpty() ? "—" : v);
                     boolean q = ("already_pays".equals(k) || "prior_shopping".equals(k) || "quicken_note".equals(k)) && Offers.quickenYes(v);
                     if (i > 0) {
-                        t.setTextColor(q ? GREEN_FG : SLATE);
+                        t.setTextColor(q ? GREEN_FG : INK);
                         t.setTypeface(q ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
                     }
                 }

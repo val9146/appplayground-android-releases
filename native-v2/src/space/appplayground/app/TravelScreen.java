@@ -102,8 +102,8 @@ public final class TravelScreen {
         addIf(ctx, body, attachments(ctx, o, a));
         String notes = TravelModel.opt(o, "notes");
         if (!notes.isEmpty()) {
-            LinearLayout c = UiKit.card(ctx, 14);
-            c.addView(UiKit.h2(ctx, "Notes"));
+            LinearLayout c = ReportKit.card(ctx, 14);
+            c.addView(ReportKit.title(ctx, "Notes"));
             c.addView(UiKit.bodyText(ctx, notes));
             addIf(ctx, body, c);
         }
@@ -185,7 +185,7 @@ public final class TravelScreen {
         Button b = UiKit.outlineButton(ctx, label);
         if (active) {
             b.setTextColor(Color.WHITE);
-            b.setBackground(UiKit.rippleDark(ctx, UiKit.NAVY, UiKit.NAVY, 12));
+            b.setBackground(UiKit.rippleCard(ctx, ReportKit.BLUE, ReportKit.BLUE, 12));
         }
         return b;
     }
@@ -195,19 +195,19 @@ public final class TravelScreen {
     private static View segment(Context ctx, State st, Actions a) {
         LinearLayout seg = new LinearLayout(ctx);
         seg.setOrientation(LinearLayout.HORIZONTAL);
-        seg.setBackground(UiKit.roundRect(0xFFE8EFEF, UiKit.BORDER, UiKit.dp(ctx, 1), UiKit.dp(ctx, 22)));
+        seg.setBackground(UiKit.roundRect(ReportKit.BG2, ReportKit.LINE, UiKit.dp(ctx, 1), UiKit.dp(ctx, 22)));
         int p = UiKit.dp(ctx, 4);
         seg.setPadding(p, p, p, p);
         String[][] tabs = {{"overview", "Overview & Calendar"}, {"archive", "Trip Briefs Archive"}};
         for (int i = 0; i < tabs.length; i++) {
             final String id = tabs[i][0];
             boolean on = id.equals(st.view);
-            TextView t = text(ctx, tabs[i][1], 14, on ? Color.WHITE : 0xFF35525A, true);
+            TextView t = text(ctx, tabs[i][1], 14, on ? Color.WHITE : ReportKit.NAVY, true);
             t.setGravity(Gravity.CENTER);
             t.setSingleLine(true);
             t.setEllipsize(TextUtils.TruncateAt.END);
             t.setPadding(UiKit.dp(ctx, 8), UiKit.dp(ctx, 10), UiKit.dp(ctx, 8), UiKit.dp(ctx, 10));
-            if (on) t.setBackground(UiKit.roundRect(UiKit.NAVY, Color.TRANSPARENT, 0, UiKit.dp(ctx, 20)));
+            if (on) t.setBackground(UiKit.roundRect(ReportKit.BLUE, Color.TRANSPARENT, 0, UiKit.dp(ctx, 20)));
             t.setContentDescription(tabs[i][1] + (on ? ", selected" : ""));
             t.setOnClickListener(v -> a.onView(id));
             seg.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -222,7 +222,7 @@ public final class TravelScreen {
         int p = UiKit.dp(ctx, 14);
         c.setPadding(p, p, p, p);
         boolean none = flags == null || flags.isEmpty();
-        GradientDrawable bg = UiKit.roundRect(none ? UiKit.CARD : TravelModel.RISK_BG, none ? UiKit.BORDER : TravelModel.RISK, UiKit.dp(ctx, 1), UiKit.dp(ctx, 16));
+        GradientDrawable bg = UiKit.roundRect(none ? UiKit.CARD : TravelModel.RISK_BG, none ? ReportKit.LINE : TravelModel.RISK, UiKit.dp(ctx, 1), UiKit.dp(ctx, 16));
         c.setBackground(bg);
         c.addView(UiKit.eyebrow(ctx, heading + (none ? "" : " · " + flags.size()), none ? UiKit.MUTED : TravelModel.RISK));
         if (none) {
@@ -315,7 +315,7 @@ public final class TravelScreen {
         Button now = UiKit.outlineButton(ctx, "Today");
         now.setOnClickListener(v -> a.onMonth(0));
         java.time.LocalDate first = java.time.LocalDate.parse(st.month + "-01");
-        TextView title = UiKit.h2(ctx, first.getMonth().getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.US) + " " + first.getYear());
+        TextView title = ReportKit.title(ctx, first.getMonth().getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.US) + " " + first.getYear());
         title.setGravity(Gravity.CENTER);
         head.addView(prev);
         head.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -429,12 +429,12 @@ public final class TravelScreen {
     static View dayPanel(Context ctx, List<Models.ReportRow> rows, String d, Actions a) {
         TravelModel.Calendar cal = TravelModel.buildCalendar(rows, d.substring(0, 7));
         Map<String, Models.ReportRow> briefs = TravelModel.latestBriefs(rows);
-        LinearLayout c = UiKit.card(ctx, 14);
+        LinearLayout c = ReportKit.card(ctx, 14);
         LinearLayout head = new LinearLayout(ctx);
         head.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout tc = vbox(ctx);
         tc.addView(UiKit.eyebrow(ctx, "Day detail", UiKit.GREEN));
-        tc.addView(UiKit.h2(ctx, day(d, true)));
+        tc.addView(ReportKit.title(ctx, day(d, true)));
         head.addView(tc, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         Button close = UiKit.outlineButton(ctx, "Close");
         close.setOnClickListener(v -> a.onDay(null));
@@ -546,8 +546,8 @@ public final class TravelScreen {
     // ---- trips -----------------------------------------------------------------------
 
     static View tripCards(Context ctx, List<Models.ReportRow> rows, Actions a) {
-        LinearLayout c = UiKit.card(ctx, 14);
-        c.addView(UiKit.h2(ctx, "Active & upcoming trips"));
+        LinearLayout c = ReportKit.card(ctx, 14);
+        c.addView(ReportKit.title(ctx, "Active & upcoming trips"));
         int n = 0;
         for (TravelModel.Trip t : TravelModel.trips(rows)) {
             String s = t.status();
@@ -596,7 +596,7 @@ public final class TravelScreen {
     }
 
     private static android.graphics.drawable.Drawable cardWithStripe(Context ctx, int color) {
-        GradientDrawable base = UiKit.roundRect(UiKit.CARD, UiKit.BORDER, UiKit.dp(ctx, 1), UiKit.dp(ctx, 12));
+        GradientDrawable base = UiKit.roundRect(UiKit.CARD, ReportKit.LINE, UiKit.dp(ctx, 1), UiKit.dp(ctx, 12));
         GradientDrawable bar = new GradientDrawable();
         bar.setColor(color);
         float r = UiKit.dp(ctx, 12);
@@ -612,8 +612,8 @@ public final class TravelScreen {
 
     static void renderArchive(Context ctx, LinearLayout body, List<Models.ReportRow> rows, Actions a) {
         List<Models.ReportRow> list = TravelModel.archive(rows);
-        LinearLayout c = UiKit.card(ctx, 14);
-        c.addView(UiKit.h2(ctx, "Trip Briefs Archive"));
+        LinearLayout c = ReportKit.card(ctx, 14);
+        c.addView(ReportKit.title(ctx, "Trip Briefs Archive"));
         c.addView(UiKit.muted(ctx, list.size() + (list.size() == 1 ? " brief" : " briefs")));
         if (list.isEmpty()) {
             gap(ctx, c, 8);
@@ -706,8 +706,8 @@ public final class TravelScreen {
         addIf(ctx, body, attachments(ctx, t, a));
         String notes = TravelModel.opt(t, "notes");
         if (!notes.isEmpty()) {
-            LinearLayout c = UiKit.card(ctx, 14);
-            c.addView(UiKit.h2(ctx, "Notes"));
+            LinearLayout c = ReportKit.card(ctx, 14);
+            c.addView(ReportKit.title(ctx, "Notes"));
             c.addView(UiKit.bodyText(ctx, notes));
             addIf(ctx, body, c);
         }
@@ -717,8 +717,8 @@ public final class TravelScreen {
             if (!TRIP_KNOWN.contains(k) && !t.isNull(k)) try { extra.put(k, t.opt(k)); } catch (Exception ignored) {}
         }
         if (extra.length() > 0) {
-            LinearLayout c = UiKit.card(ctx, 14);
-            c.addView(UiKit.h2(ctx, "More"));
+            LinearLayout c = ReportKit.card(ctx, 14);
+            c.addView(ReportKit.title(ctx, "More"));
             GenericRenderer.renderInto(ctx, c, "more", extra, 0);
             addIf(ctx, body, c);
         }
@@ -732,8 +732,8 @@ public final class TravelScreen {
     }
 
     static View timeline(Context ctx, JSONArray days) {
-        LinearLayout c = UiKit.card(ctx, 14);
-        c.addView(UiKit.h2(ctx, "Timeline"));
+        LinearLayout c = ReportKit.card(ctx, 14);
+        c.addView(ReportKit.title(ctx, "Timeline"));
         List<JSONObject> list = TravelModel.objs(days);
         if (list.isEmpty()) {
             gap(ctx, c, 6);
@@ -869,8 +869,8 @@ public final class TravelScreen {
     static View weather(Context ctx, JSONArray arr) {
         List<JSONObject> list = TravelModel.objs(arr);
         if (list.isEmpty()) return null;
-        LinearLayout c = UiKit.card(ctx, 14);
-        c.addView(UiKit.h2(ctx, "Weather"));
+        LinearLayout c = ReportKit.card(ctx, 14);
+        c.addView(ReportKit.title(ctx, "Weather"));
         ViewGroup grid = UiKit.flowRow(ctx, 8, 8);
         for (JSONObject w : list) {
             LinearLayout b = vbox(ctx);
@@ -900,8 +900,8 @@ public final class TravelScreen {
     static View conflicts(Context ctx, JSONArray arr) {
         List<JSONObject> list = TravelModel.objs(arr);
         if (list.isEmpty()) return null;
-        LinearLayout c = UiKit.card(ctx, 14);
-        c.addView(UiKit.h2(ctx, "Calendar conflicts"));
+        LinearLayout c = ReportKit.card(ctx, 14);
+        c.addView(ReportKit.title(ctx, "Calendar conflicts"));
         c.addView(UiKit.muted(ctx, "Read-only"));
         for (JSONObject x : list) {
             boolean ov = x.optBoolean("overlaps_trip", false);
@@ -922,8 +922,8 @@ public final class TravelScreen {
     static View perks(Context ctx, JSONArray arr) {
         List<JSONObject> list = TravelModel.objs(arr);
         if (list.isEmpty()) return null;
-        LinearLayout c = UiKit.card(ctx, 14);
-        c.addView(UiKit.h2(ctx, "Perks"));
+        LinearLayout c = ReportKit.card(ctx, 14);
+        c.addView(ReportKit.title(ctx, "Perks"));
         for (JSONObject x : list) {
             String st = TravelModel.opt(x, "status");
             boolean bad = "expiring".equals(st) || "unavailable".equals(st);
@@ -946,8 +946,8 @@ public final class TravelScreen {
         List<JSONObject> book = TravelModel.objs(t.optJSONArray("book_these"));
         JSONArray pack = t.optJSONArray("packing_docs");
         if (book.isEmpty() && (pack == null || pack.length() == 0)) return null;
-        LinearLayout c = UiKit.card(ctx, 14);
-        c.addView(UiKit.h2(ctx, "Checklists"));
+        LinearLayout c = ReportKit.card(ctx, 14);
+        c.addView(ReportKit.title(ctx, "Checklists"));
         if (!book.isEmpty()) {
             gap(ctx, c, 8);
             c.addView(UiKit.eyebrow(ctx, "Book these", UiKit.MUTED));
@@ -996,8 +996,8 @@ public final class TravelScreen {
 
     static View costs(Context ctx, JSONObject c0) {
         if (c0 == null) return null;
-        LinearLayout c = UiKit.card(ctx, 14);
-        c.addView(UiKit.h2(ctx, "Sourced costs"));
+        LinearLayout c = ReportKit.card(ctx, 14);
+        c.addView(ReportKit.title(ctx, "Sourced costs"));
         if (c0.has("estimated_total") && !c0.isNull("estimated_total"))
             c.addView(text(ctx, Models.fmtUsd(c0.optDouble("estimated_total")), 22, UiKit.TEXT, true));
         for (JSONObject li : TravelModel.objs(c0.optJSONArray("line_items"))) {
@@ -1014,8 +1014,8 @@ public final class TravelScreen {
     static View attachments(Context ctx, JSONObject data, Actions a) {
         List<TravelModel.Attachment> list = TravelModel.attachments(data);
         if (list.isEmpty()) return null;
-        LinearLayout c = UiKit.card(ctx, 14);
-        c.addView(UiKit.h2(ctx, "Attachments"));
+        LinearLayout c = ReportKit.card(ctx, 14);
+        c.addView(ReportKit.title(ctx, "Attachments"));
         for (final TravelModel.Attachment f : list) {
             gap(ctx, c, 8);
             LinearLayout row = new LinearLayout(ctx);
