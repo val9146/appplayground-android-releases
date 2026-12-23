@@ -17,7 +17,14 @@ import java.util.Map;
  *   { today, generated_at, lanes: { lane: { key, report_type, date, revision, updated_at, title } | null },
  *     unread: {...}, unread_total }
  * State keeps, per lane, the last seen (key, date, revision, updated_at) and the set of
- * lanes with a new report that has not been opened yet (= app-icon badge count).
+ * lanes with a new report that has not been opened yet.
+ *
+ * PB-286 v2.6.1: the app-icon badge follows the SERVER unread state
+ * (unread_total + per-lane unread map), so reports that were already unread before
+ * install / first run show on the icon right away. Opening a lane still clears it
+ * locally: the lane's server count at that moment is acknowledged ("ack") and only
+ * reports beyond it count again, until the server count drops (read) and reconciles.
+ * When the server sends no unread data (older server), the PB-279 lane set is used.
  * Secret-free: stored in plain app-private SharedPreferences.
  */
 public final class ReportWatch {
@@ -64,13 +71,51 @@ public final class ReportWatch {
         public final LinkedHashSet<String> unread = new LinkedHashSet<>();
         /** Latest meta of each unread lane (for notification text). */
         public final Map<String, LaneMeta> unreadMeta = new LinkedHashMap<>();
+        /** PB-286: server unread data known (latest-meta carried unread_total). */
+        public boolean serverKnown = false;
+        /** PB-286: server unread_total and per-lane unread counts (last snapshot). */
+        public int serverTotal = 0;
+        public final Map<String, Integer> serverUnread = new LinkedHashMap<>();
+        /** PB-286: per lane, the server unread count acknowledged by opening the lane. */
+        public final Map<String, Integer> ack = new LinkedHashMap<>();
 
-        public int badgeCount() { return unread.size(); }
+        /** Unread count of one lane after local "opened" acknowledgements. */
+        public int laneBadge(String lane) {
+            if (!serverKnown) return unread.contains(lane) ? 1 : 0;
+            Integer n = serverUnread.get(lane);
+            if (n == null || n <= 0) return 0;
+            Integer a = ack.get(lane);
+            return Math.max(0, n - (a == null ? 0 : a));
+        }
+
+        /** Launcher badge number: server unread reports not yet acknowledged (PB-279 lane count fallback). */
+        public int badgeCount() {
+            if (!serverKnown) return unread.size();
+            if (serverUnread.isEmpty()) return Math.max(0, serverTotal);
+            int n = 0;
+            for (String lane : serverUnread.keySet()) n += laneBadge(lane);
+            return n;
+        }
+
+        /** Lanes contributing to the badge: arrival order first, then server order. */
+        public List<String> badgeLanes() {
+            List<String> out = new ArrayList<>();
+            if (!serverKnown) { out.addAll(unread); return out; }
+            for (String lane : unread) if (laneBadge(lane) > 0) out.add(lane);
+            for (String lane : serverUnread.keySet()) if (!out.contains(lane) && laneBadge(lane) > 0) out.add(lane);
+            return out;
+        }
+
+        /** Meta for a lane's notification line: the unread meta, else the last seen meta. */
+        public LaneMeta metaOf(String lane) {
+            LaneMeta m = unreadMeta.get(lane);
+            return m != null ? m : seen.get(lane);
+        }
 
         public String toJson() {
             JSONObject o = new JSONObject();
             try {
-                o.put("v", 1);
+                o.put("v", 2);
                 o.put("seeded", seeded);
                 JSONObject s = new JSONObject();
                 for (Map.Entry<String, LaneMeta> e : seen.entrySet()) s.put(e.getKey(), e.getValue().toJson());
@@ -81,6 +126,14 @@ public final class ReportWatch {
                 JSONObject um = new JSONObject();
                 for (Map.Entry<String, LaneMeta> e : unreadMeta.entrySet()) um.put(e.getKey(), e.getValue().toJson());
                 o.put("unread_meta", um);
+                o.put("server_known", serverKnown);
+                o.put("server_total", serverTotal);
+                JSONObject su = new JSONObject();
+                for (Map.Entry<String, Integer> e : serverUnread.entrySet()) su.put(e.getKey(), e.getValue());
+                o.put("server_unread", su);
+                JSONObject ak = new JSONObject();
+                for (Map.Entry<String, Integer> e : ack.entrySet()) ak.put(e.getKey(), e.getValue());
+                o.put("ack", ak);
             } catch (Exception ignored) {}
             return o.toString();
         }
@@ -114,10 +167,89 @@ public final class ReportWatch {
                         if (m != null && st.unread.contains(k)) st.unreadMeta.put(k, m);
                     }
                 }
+                st.serverKnown = o.optBoolean("server_known", false);
+                st.serverTotal = Math.max(0, o.optInt("server_total", 0));
+                readCounts(o.optJSONObject("server_unread"), st.serverUnread);
+                readCounts(o.optJSONObject("ack"), st.ack);
             } catch (Exception e) {
                 return new State();
             }
             return st;
+        }
+
+        private static void readCounts(JSONObject src, Map<String, Integer> into) {
+            if (src == null) return;
+            Iterator<String> it = src.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                into.put(k, Math.max(0, src.optInt(k, 0)));
+            }
+        }
+    }
+
+    /** PB-286: server unread snapshot from latest-meta (or /api/lanes). */
+    public static final class Unread {
+        public final boolean present;
+        public final int total;
+        public final Map<String, Integer> lanes;
+
+        public Unread(boolean present, int total, Map<String, Integer> lanes) {
+            this.present = present;
+            this.total = Math.max(0, total);
+            this.lanes = lanes == null ? new LinkedHashMap<String, Integer>() : lanes;
+        }
+    }
+
+    /** Parses unread_total + unread {lane: count}; present=false when the server sent neither. */
+    public static Unread parseUnread(String json) {
+        try {
+            JSONObject o = new JSONObject(json);
+            Map<String, Integer> lanes = new LinkedHashMap<>();
+            JSONObject u = o.optJSONObject("unread");
+            if (u != null) {
+                Iterator<String> it = u.keys();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    lanes.put(k, Math.max(0, u.optInt(k, 0)));
+                }
+            }
+            boolean hasTotal = o.has("unread_total") && !o.isNull("unread_total");
+            if (!hasTotal && u == null) return new Unread(false, 0, null);
+            int total = 0;
+            if (hasTotal) total = o.optInt("unread_total", 0);
+            else for (int n : lanes.values()) total += n;
+            return new Unread(true, total, lanes);
+        } catch (Exception e) {
+            return new Unread(false, 0, null);
+        }
+    }
+
+    /**
+     * PB-286: applies the server unread snapshot. Acks shrink when the server count drops
+     * (reports read) and are dropped at 0, so a later new report counts again.
+     */
+    public static void applyUnread(State st, Unread u) {
+        if (u == null || !u.present) return;
+        st.serverKnown = true;
+        st.serverTotal = u.total;
+        st.serverUnread.clear();
+        st.serverUnread.putAll(u.lanes);
+        Iterator<Map.Entry<String, Integer>> it = st.ack.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<String, Integer> e = it.next();
+            Integer n = st.serverUnread.get(e.getKey());
+            if (n == null || n <= 0) it.remove();
+            else if (n < e.getValue()) e.setValue(n);
+        }
+        // Lanes the server reports fully read are no longer "new" locally either.
+        Iterator<String> lt = st.unread.iterator();
+        while (lt.hasNext()) {
+            String lane = lt.next();
+            Integer n = st.serverUnread.get(lane);
+            if (!st.serverUnread.isEmpty() && (n == null || n <= 0)) {
+                lt.remove();
+                st.unreadMeta.remove(lane);
+            }
         }
     }
 
@@ -174,28 +306,49 @@ public final class ReportWatch {
 
     /** Clears one lane (opened by the owner). Returns true when the badge changed. */
     public static boolean clearLane(State st, String lane) {
+        if (lane == null) return false;
+        int before = st.badgeCount();
         st.unreadMeta.remove(lane);
-        return lane != null && st.unread.remove(lane);
+        boolean removed = st.unread.remove(lane);
+        if (st.serverKnown) {
+            Integer n = st.serverUnread.get(lane);
+            if (n != null && n > 0) st.ack.put(lane, n);
+            return removed || st.badgeCount() != before;
+        }
+        return removed;
     }
 
     // ---- Notification text (pure, so it is unit tested) ----------------------
 
     public static String notificationTitle(State st) {
-        if (st.unread.size() == 1) return "New report: " + Models.laneTitle(st.unread.iterator().next());
-        return st.unread.size() + " new reports";
+        List<String> lanes = st.badgeLanes();
+        int n = st.badgeCount();
+        if (!st.serverKnown) {
+            if (lanes.size() == 1) return "New report: " + Models.laneTitle(lanes.get(0));
+            return lanes.size() + " new reports";
+        }
+        if (n == 1 && lanes.size() == 1) return "New report: " + Models.laneTitle(lanes.get(0));
+        if (lanes.size() == 1) return n + " unread reports: " + Models.laneTitle(lanes.get(0));
+        return n + " unread reports";
     }
 
     public static String notificationText(State st) {
-        if (st.unread.size() == 1) {
-            String lane = st.unread.iterator().next();
-            return describe(st.unreadMeta.get(lane));
-        }
+        List<String> lanes = st.badgeLanes();
+        if (lanes.size() == 1) return describe(st.metaOf(lanes.get(0)));
         StringBuilder sb = new StringBuilder();
-        for (String lane : st.unread) {
+        for (String lane : lanes) {
             if (sb.length() > 0) sb.append(", ");
             sb.append(Models.laneTitle(lane));
+            int c = st.laneBadge(lane);
+            if (st.serverKnown && c > 1) sb.append(" (").append(c).append(')');
         }
         return sb.toString();
+    }
+
+    /** One InboxStyle line per badge lane. */
+    public static String laneLine(State st, String lane) {
+        int c = st.laneBadge(lane);
+        return Models.laneTitle(lane) + (st.serverKnown && c > 1 ? " (" + c + ")" : "") + " — " + describe(st.metaOf(lane));
     }
 
     public static String describe(LaneMeta m) {
@@ -210,7 +363,8 @@ public final class ReportWatch {
 
     /** Deep link the notification opens: the lane itself, or Reports when several. */
     public static String deepLink(State st) {
-        if (st.unread.size() == 1) return "appplayground://open/reports/" + st.unread.iterator().next();
+        List<String> lanes = st.badgeLanes();
+        if (lanes.size() == 1) return "appplayground://open/reports/" + lanes.get(0);
         return "appplayground://open/reports";
     }
 }

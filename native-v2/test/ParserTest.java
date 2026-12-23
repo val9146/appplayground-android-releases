@@ -227,6 +227,31 @@ public class ParserTest {
         ok("generic.cleanString.bogus", DisplayText.isBraceFree(DisplayText.cleanString("[not json")));
         eq("generic.emptyObj", "", DisplayText.of(new JSONObject()));
         eq("generic.null", "—", DisplayText.formatScalar("x", JSONObject.NULL));
+        // PB-286: count fields are never currency ("total" in total_trips used to match the money regex).
+        eq("count.total_trips", "94", DisplayText.formatScalar("total_trips", 94));
+        eq("count.total_trips.double", "94", DisplayText.formatScalar("total_trips", 94.0));
+        eq("count.flown_trips", "60", DisplayText.formatScalar("flown_trips", 60));
+        eq("count.upcoming_trips", "34", DisplayText.formatScalar("upcoming_trips", 34));
+        eq("count.january_trips", "12", DisplayText.formatScalar("january_2027_trips", 12));
+        eq("count.flight_rows", "117", DisplayText.formatScalar("flight_rows", 117));
+        eq("count.total_count", "1,234", DisplayText.formatScalar("total_count", 1234));
+        eq("count.claims_count", "7", DisplayText.formatScalar("claims_count", 7));
+        eq("count.total_rows", "250", DisplayText.formatScalar("total_rows", 250));
+        ok("count.noDollar", !DisplayText.formatScalar("total_trips", 94).contains("$")
+                && !DisplayText.formatScalar("total_trips", 94).contains(".00"));
+        ok("count.isCountKey", DisplayText.isCountKey("total_trips") && DisplayText.isCountKey("flight_rows")
+                && DisplayText.isCountKey("open_count") && !DisplayText.isCountKey("total_pay")
+                && !DisplayText.isCountKey("total_income") && !DisplayText.isCountKey("money_made_so_far"));
+        eq("money.total_pay", "$1,235", DisplayText.formatScalar("total_pay", 1234.6));
+        eq("money.total_pay.small", "$94.00", DisplayText.formatScalar("total_pay", 94));
+        eq("money.total_income", "$6,480", DisplayText.formatScalar("total_income", 6480.0));
+        eq("money.money_made", "$712.40", DisplayText.formatScalar("money_made_so_far", 712.4));
+        eq("money.money_stands", "$3,053", DisplayText.formatScalar("money_stands_to_make", 3053.04));
+        eq("money.base_pay", "$40.53", DisplayText.formatScalar("base_pay", 40.53));
+        eq("money.total_value", "$94.00", DisplayText.formatScalar("total_value", 94));
+        eq("hours.notMoney", "61", DisplayText.formatScalar("money_made_so_far_hours", 61));
+        ok("claims.notMoney.total_trips", !Models.isMoneyKey("total_trips"));
+        ok("claims.money.total_pay", Models.isMoneyKey("total_pay"));
         JSONObject deep = new JSONObject();
         JSONObject cur = deep;
         for (int i = 0; i < 12; i++) { JSONObject n = new JSONObject(); cur.put("lvl" + i, n); cur = n; }
@@ -611,7 +636,7 @@ public class ParserTest {
             ok("settle.swipe.directionLock", sw.contains("Math.abs(dx) > Math.abs(dy) * 1.2f") && sw.contains("requestDisallowInterceptTouchEvent(true)"));
             ok("settle.swipe.snapBack", sw.contains("translationX(0)"));
             ok("settle.swipe.colors", sw.contains("ARCHIVE_COLOR") && sw.contains("RESTORE_COLOR") && sw.contains("DELETE_COLOR"));
-            ok("settle.version", mf.contains("android:versionCode=\"10\"") && mf.contains("android:versionName=\"2.6.0\""));
+            ok("settle.version", mf.contains("android:versionCode=\"11\"") && mf.contains("android:versionName=\"2.6.1\""));
             ok("settle.noWebView", !sw.contains("android.webkit") && !rr.contains("android.webkit"));
         }
 

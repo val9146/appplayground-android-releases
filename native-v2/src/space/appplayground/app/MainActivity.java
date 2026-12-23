@@ -82,6 +82,8 @@ public class MainActivity extends Activity {
     private final OffersScreen.State offersState = new OffersScreen.State();
     /** PB-281 v2.6.0: Travel Reports view / calendar month / selected day. */
     private final TravelScreen.State travelState = new TravelScreen.State();
+    /** PB-286 v2.6.1: United Pay & Flights ledger UI state (search, filters, toggles). */
+    private final UnitedScreen.State unitedState = new UnitedScreen.State();
     private String pendingDeepLink = null;
     private String searchQuery = "";
     private long lastUserTouchMs = 0L;
@@ -222,9 +224,17 @@ public class MainActivity extends Activity {
 
     /** PB-279: same new-report check as the background job (call off the main thread). */
     private void runReportCheck() {
+        runReportCheck(false);
+    }
+
+    /**
+     * PB-286: force = true on first run / sign-in so the launcher badge shows the
+     * server's real unread count (already-unread reports included) immediately.
+     */
+    private void runReportCheck(boolean force) {
         try {
             String open = currentTab == Tab.REPORTS ? activeLane : null;
-            ReportNotifier.check(getApplicationContext(), isForeground ? open : null);
+            ReportNotifier.check(getApplicationContext(), isForeground ? open : null, force);
         } catch (Exception ignored) {}
     }
 
@@ -245,6 +255,7 @@ public class MainActivity extends Activity {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode != REQ_NOTIFICATIONS) return;
         ReportNotifier.schedule(this);
+        if (signedIn && !restricted) bg.execute(() -> runReportCheck(true));
         if (signedIn && currentTab == Tab.SETTINGS) renderCurrent();
     }
 
@@ -331,8 +342,10 @@ public class MainActivity extends Activity {
                         refreshNavBadges();
                     });
                 } catch (ApiClient.ApiException e) {
-                    if (e.status == 401) ui.post(this::forceSignOutLocal);
+                    if (e.status == 401) { ui.post(this::forceSignOutLocal); return; }
                 } catch (Exception ignored) {}
+                // PB-286: the 60 s refresh also reconciles the launcher badge with the server unread count.
+                runReportCheck(false);
             }
         }, 45, 60, TimeUnit.SECONDS);
     }
@@ -407,6 +420,8 @@ public class MainActivity extends Activity {
                     else renderCurrent();
                     maybeAskNotificationPermission();
                 });
+                // PB-286: first run / app start: real unread badge right away.
+                runReportCheck(true);
             } catch (ApiClient.ApiException e) {
                 if (e.status == 403 && e.getMessage().contains("Password change")) {
                     ui.post(() -> {
@@ -764,8 +779,8 @@ public class MainActivity extends Activity {
             // the offer is answered) ask for the notification permission.
             if (!(viaPassword && maybeOfferBiometric())) maybeAskNotificationPermission();
         });
-        // Seed / check new-report state for this signed-in session.
-        runReportCheck();
+        // Seed / check new-report state for this signed-in session (PB-286: real unread badge now).
+        runReportCheck(true);
     }
 
     private void showLoginError(String msg) {
@@ -1708,7 +1723,28 @@ public class MainActivity extends Activity {
             // PB-275: cards shows "Rewards Offers Report" first.
             List<String> types = Models.visibleReportTypes(laneId, rows);
             boolean hiddenOpen = selectedRow != null && Models.isHiddenType(laneId, rows, selectedRow.reportType);
-            if (hiddenOpen) {
+            boolean unitedLedger = "united".equals(laneId) && UnitedModel.hasLedger(rows);
+            if (unitedLedger) {
+                // PB-286: the ledger draws its own year selector + "Earlier reports & archive";
+                // no competing "Pay" pill. A legacy report opened from the archive gets a way back.
+                if (selectedRow != null && !UnitedModel.isUnitedPay(selectedRow)) {
+                    ViewGroup chips = UiKit.flowRow(this, 6, 5);
+                    Button backToLedger = smallFilterChip("← Pay & Flights", false);
+                    backToLedger.setOnClickListener(v -> {
+                        activeReportType = UnitedModel.PAY_TYPE;
+                        selectedRow = UnitedModel.unitedDefault(rows);
+                        renderReportDetailScreen(laneId);
+                        markCurrentReadIfNeeded(laneId, selectedRow);
+                    });
+                    chips.addView(backToLedger);
+                    ctrlWrap.addView(chips);
+                    TextView archNote = UiKit.muted(this, "Archived " + Models.humanLabel(selectedRow.reportType)
+                            + " report · " + selectedRow.displayDate());
+                    archNote.setPadding(0, UiKit.dp(this, 6), 0, 0);
+                    ctrlWrap.addView(archNote);
+                    page.addView(ctrlWrap);
+                }
+            } else if (hiddenOpen) {
                 // A legacy report opened directly (search / history) still renders, with a way back.
                 ViewGroup chips = UiKit.flowRow(this, 6, 5);
                 Button backToV2 = smallFilterChip("← Active / Archived claims", false);
@@ -1868,6 +1904,23 @@ public class MainActivity extends Activity {
             case "usage":
                 ReportRenderers.renderUsage(this, body, selectedRow, wide);
                 break;
+            case "united":
+                if (UnitedModel.isUnitedPay(selectedRow)) {
+                    // PB-286 v2.6.1: native United Day/Light Mode Pay & Flights ledger.
+                    UnitedScreen.render(this, body, rows, selectedRow, unitedState, wide, new UnitedScreen.Actions() {
+                        @Override public void onOpen(Models.ReportRow row) {
+                            selectedRow = row;
+                            activeReportType = row.reportType;
+                            renderReportDetailScreen("united");
+                            markCurrentReadIfNeeded("united", row);
+                        }
+                        @Override public void onRerender() { rerenderDetailKeepScroll(); }
+                    });
+                } else {
+                    ReportRenderers.renderGenericCard(this, body,
+                            Models.humanLabel(selectedRow.reportType), selectedRow.data);
+                }
+                break;
             default:
                 ReportRenderers.renderGenericCard(this, body,
                         Models.humanLabel(selectedRow.reportType), selectedRow.data);
@@ -1898,6 +1951,8 @@ public class MainActivity extends Activity {
         if ("travel".equals(laneId)) return TravelModel.latestOverview(rows);
         // Cards lane (PB-275): newest offers_v2 unless a newer legacy report exists.
         if ("cards".equals(laneId)) return Offers.cardsDefault(rows);
+        // United (PB-286): newest Pay & Flights schedule is the default view.
+        if ("united".equals(laneId)) return UnitedModel.unitedDefault(rows);
         return rows.get(0);
     }
 
@@ -2562,7 +2617,7 @@ public class MainActivity extends Activity {
                 : "Blocked in system settings";
         card.addView(GenericRenderer.kvRow(this, "Permission", "permission", status), UiKit.matchWrap(UiKit.dp(this, 6)));
         int badge = ReportNotifier.badgeCount(this);
-        card.addView(GenericRenderer.kvRow(this, "Unopened lanes", "badge", badge == 0 ? "None" : String.valueOf(badge)),
+        card.addView(GenericRenderer.kvRow(this, "Unread (icon badge)", "badge", badge == 0 ? "None" : String.valueOf(badge)),
                 UiKit.matchWrap(UiKit.dp(this, 4)));
         long last = ReportNotifier.lastCheck(this);
         String lr = ReportNotifier.lastResult(this);

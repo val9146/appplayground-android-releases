@@ -683,7 +683,7 @@ public final class Models {
     private static final java.util.regex.Pattern MONEY_RE =
             java.util.regex.Pattern.compile("(^|_)(amount|claimed|paid|payout|total|owed|balance|pay)(_|$)");
     private static final java.util.regex.Pattern NOT_MONEY =
-            java.util.regex.Pattern.compile("(^|_)(count|claims|items|rows|days?|hours?|rate|pct|percent|number|num|no|id)(_|$)");
+            java.util.regex.Pattern.compile("(^|_)(count|claims|items|rows|trips?|flights?|legs?|segments?|days?|hours?|rate|pct|percent|number|num|no|id)(_|$)");
     private static final java.util.regex.Pattern HEX64 = java.util.regex.Pattern.compile("^[a-f0-9]{64}$");
 
     public static boolean isClaimsV2(ReportRow r) {

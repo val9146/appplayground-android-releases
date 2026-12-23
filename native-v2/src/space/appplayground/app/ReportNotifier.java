@@ -19,10 +19,15 @@ import java.util.List;
 /**
  * PB-279: new-report notifications (notification bar + launcher icon badge).
  *
- * One notification (id NOTIF_ID) lists the lanes with a new report not opened yet;
- * setNumber(unread lane count) drives the launcher badge number (Samsung One UI shows
+ * One notification (id NOTIF_ID) lists the lanes with unread reports;
+ * setNumber(unread count) drives the launcher badge number (Samsung One UI shows
  * the dot / number from the active notification, depending on its "App icon badges"
  * setting). Opening a lane clears it and updates / cancels the notification.
+ *
+ * PB-286 v2.6.1: the count follows the server's unread_total / per-lane unread map
+ * (ReportWatch.applyUnread), first run included, so already-unread reports show on
+ * the icon at once. The notification is NOT auto-cancelled (tapping it would wipe the
+ * One UI badge before the reports are read); it is cancelled only when the count is 0.
  * State is secret-free app-private SharedPreferences ("apg_report_watch").
  */
 public final class ReportNotifier {
@@ -39,6 +44,7 @@ public final class ReportNotifier {
     private static final String K_PERM_ASKED = "perm_asked";
     private static final String K_LAST_CHECK = "last_check";
     private static final String K_LAST_RESULT = "last_result";
+    private static final String K_POSTED = "posted_sig";
     public static final String PERM = "android.permission.POST_NOTIFICATIONS";
 
     private static final Object LOCK = new Object();
@@ -52,7 +58,7 @@ public final class ReportNotifier {
     public static boolean isEnabled(Context ctx) { return prefs(ctx).getBoolean(K_ENABLED, true); }
 
     public static void setEnabled(Context ctx, boolean on) {
-        prefs(ctx).edit().putBoolean(K_ENABLED, on).apply();
+        prefs(ctx).edit().putBoolean(K_ENABLED, on).remove(K_POSTED).apply();
         if (on) schedule(ctx);
         else {
             cancelJob(ctx);
@@ -138,6 +144,14 @@ public final class ReportNotifier {
      * silent skip; network errors are a silent skip too.
      */
     public static void check(Context ctx, String openLane) {
+        check(ctx, openLane, false);
+    }
+
+    /**
+     * force = true (first run / app start): re-post the badge notification even when
+     * nothing changed, so the launcher badge shows the real unread count right away.
+     */
+    public static void check(Context ctx, String openLane, boolean force) {
         Context app = ctx.getApplicationContext();
         if (!isEnabled(app)) return;
         String body;
@@ -158,15 +172,20 @@ public final class ReportNotifier {
             record(app, "bad-response");
             return;
         }
+        ReportWatch.Unread unread = ReportWatch.parseUnread(body);
         synchronized (LOCK) {
             ReportWatch.State st = load(app);
             List<String> fresh = ReportWatch.apply(st, latest);
+            ReportWatch.applyUnread(st, unread);
             if (openLane != null) {
                 ReportWatch.clearLane(st, openLane);
                 fresh.remove(openLane);
             }
+            // Only lanes still counted on the badge re-alert (a report read elsewhere does not).
+            boolean alert = false;
+            for (String lane : fresh) if (st.laneBadge(lane) > 0) { alert = true; break; }
             save(app, st);
-            if (!fresh.isEmpty()) post(app, st, true);
+            sync(app, st, alert, force);
         }
         record(app, "ok");
     }
@@ -178,7 +197,7 @@ public final class ReportNotifier {
             ReportWatch.State st = load(app);
             if (!ReportWatch.clearLane(st, lane)) return;
             save(app, st);
-            post(app, st, false);
+            sync(app, st, false, true);
         }
     }
 
@@ -209,6 +228,34 @@ public final class ReportNotifier {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
+    /** Signature of what the badge notification shows (count + lanes). */
+    static String signature(ReportWatch.State st) {
+        StringBuilder sb = new StringBuilder().append(st.badgeCount());
+        for (String lane : st.badgeLanes()) sb.append('|').append(lane).append(':').append(st.laneBadge(lane));
+        return sb.toString();
+    }
+
+    /**
+     * PB-286: keeps the badge notification in line with the unread count. Cancels at 0;
+     * posts when alerting, forced, the count / lanes changed, or it is not showing.
+     */
+    private static void sync(Context app, ReportWatch.State st, boolean alert, boolean force) {
+        NotificationManager nm = nm(app);
+        if (nm == null) return;
+        String sig = signature(st);
+        String last = prefs(app).getString(K_POSTED, "");
+        if (st.badgeCount() == 0) {
+            nm.cancel(NOTIF_ID);
+            prefs(app).edit().putString(K_POSTED, sig).apply();
+            return;
+        }
+        // A notification the owner swiped away is only re-posted when something changed.
+        if (!alert && !force && sig.equals(last)) return;
+        if (!canPost(app)) return; // not recorded: posted once permission / settings allow it
+        post(app, st, alert);
+        prefs(app).edit().putString(K_POSTED, sig).apply();
+    }
+
     /** Posts (alert = true: new report, sound/heads-up) or quietly updates the notification. */
     private static void post(Context app, ReportWatch.State st, boolean alert) {
         NotificationManager nm = nm(app);
@@ -226,17 +273,17 @@ public final class ReportNotifier {
                 .setContentTitle(ReportWatch.notificationTitle(st))
                 .setContentText(ReportWatch.notificationText(st))
                 .setNumber(n)
-                .setAutoCancel(true)
+                .setAutoCancel(false) // PB-286: tapping must not wipe the One UI badge; cancelled at 0 unread
                 .setOnlyAlertOnce(!alert)
                 .setCategory(Notification.CATEGORY_STATUS)
                 .setBadgeIconType(Notification.BADGE_ICON_SMALL)
                 .setShowWhen(true)
                 .setWhen(System.currentTimeMillis())
                 .setContentIntent(openIntent(app, ReportWatch.deepLink(st), NOTIF_ID));
-        if (n > 1) {
+        if (st.badgeLanes().size() > 1) {
             Notification.InboxStyle style = new Notification.InboxStyle();
-            for (String lane : st.unread) {
-                style.addLine(Models.laneTitle(lane) + " — " + ReportWatch.describe(st.unreadMeta.get(lane)));
+            for (String lane : st.badgeLanes()) {
+                style.addLine(ReportWatch.laneLine(st, lane));
             }
             style.setSummaryText("Tap to open Reports");
             b.setStyle(style);

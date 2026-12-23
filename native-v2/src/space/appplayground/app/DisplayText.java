@@ -46,7 +46,12 @@ public final class DisplayText {
             if (lk.matches(".*(percent|pct|yield|allocation|weight_pct|return_rate|win_rate|share|from_strike).*")) {
                 return Models.fmtNum(d, 2) + "%";
             }
-            if (lk.matches(".*(amount|price|cost|basis|value|expected|total|collateral|credit|debit|premium|pnl|profit|loss|balance|cash|nav|equity|strike|change|delta|savings).*")
+            // PB-286: counts (total_trips, flown_trips, flight_rows, *_count...) are never money,
+            // even though "total" matches the money pattern below. 94 -> "94".
+            if (isCountKey(lk)) {
+                return Models.fmtNum(d, d == Math.rint(d) ? 0 : 2);
+            }
+            if (lk.matches(".*(amount|price|cost|basis|value|expected|total|collateral|credit|debit|premium|pnl|profit|loss|balance|cash|nav|equity|strike|change|delta|savings|money|income|per_diem|_pay$|^pay_|_pay_).*")
                     && !lk.contains("shares") && !lk.contains("count") && !lk.contains("qty")
                     && !lk.contains("weight") && !lk.contains("steps") && !lk.contains("score")
                     && !lk.contains("bpm") && !lk.contains("hours") && !lk.contains("calor")
@@ -63,6 +68,17 @@ public final class DisplayText {
         if (s.matches("^\\d{4}-\\d{2}-\\d{2}$")) return Models.fmtDay(s);
         if (s.matches("^\\d{4}-\\d{2}-\\d{2}T.*")) return Models.fmtStamp(s);
         return s.isEmpty() ? "—" : s;
+    }
+
+    /**
+     * PB-286: count-like keys (trips / count / rows / flights / num_*), formatted as plain
+     * numbers, never as currency. Money keys (total_pay, total_income, money_*) are not counts.
+     */
+    public static boolean isCountKey(String key) {
+        if (key == null) return false;
+        String lk = key.toLowerCase(Locale.US);
+        return lk.matches("^(trips|count|rows|flights|legs|segments|num_.*|.*_(trips|count|counts|rows|flights|legs|segments))$")
+                || lk.matches(".*_trips_.*|.*_count_.*|^count_.*|^trips_.*");
     }
 
     /**

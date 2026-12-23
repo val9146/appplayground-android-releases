@@ -130,7 +130,75 @@ public class NotifySessionTest {
         try { ReportWatch.parseLatestMeta("{\"error\":\"Unauthorized\"}"); } catch (Exception e) { threw = true; }
         ok("parse.error.throws", threw);
 
-        // ---- Persistent session handling ---------------------------------------
+        // ---- PB-286: server unread_total drives the icon badge ----------------
+        String withUnread = "{\"today\":\"2026-12-23\",\"lanes\":{\"stock\":" + s2 + ",\"claims\":" + c3 + ",\"united\":" + u1
+                + "},\"unread\":{\"stock\":2,\"claims\":0,\"united\":3},\"unread_total\":5}";
+        ReportWatch.Unread un = ReportWatch.parseUnread(withUnread);
+        ok("unread.present", un.present);
+        eq("unread.total", 5, un.total);
+        eq("unread.lane.united", 3, un.lanes.get("united"));
+        ok("unread.absent", !ReportWatch.parseUnread(meta(s1, c1, "null").replace(",\"unread\":{\"stock\":0,\"claims\":0,\"united\":0},\"unread_total\":0", "")).present);
+        ok("unread.bad", !ReportWatch.parseUnread("not json").present);
+        eq("unread.totalOnly", 4, ReportWatch.parseUnread("{\"lanes\":{},\"unread_total\":4}").total);
+        eq("unread.mapOnly.sum", 3, ReportWatch.parseUnread("{\"lanes\":{},\"unread\":{\"a\":1,\"b\":2}}").total);
+
+        // First run / fresh install: reports ALREADY unread on the server show on the badge at once.
+        ReportWatch.State fr = new ReportWatch.State();
+        ok("first.noAlert", ReportWatch.apply(fr, ReportWatch.parseLatestMeta(withUnread)).isEmpty());
+        eq("first.beforeServer.badge", 0, fr.badgeCount());
+        ReportWatch.applyUnread(fr, un);
+        eq("first.badge.serverTotal", 5, fr.badgeCount());
+        eq("first.lanes", 2, fr.badgeLanes().size());
+        eq("first.title", "5 unread reports", ReportWatch.notificationTitle(fr));
+        ok("first.text", ReportWatch.notificationText(fr).contains("StockBot (2)"));
+        eq("first.link", "appplayground://open/reports", ReportWatch.deepLink(fr));
+
+        // Opening a lane acknowledges its unread reports (existing clear-on-open behaviour).
+        ok("ack.clear.united", ReportWatch.clearLane(fr, "united"));
+        eq("ack.badge", 2, fr.badgeCount());
+        eq("ack.title", "2 unread reports: StockBot", ReportWatch.notificationTitle(fr));
+        eq("ack.link", "appplayground://open/reports/stock", ReportWatch.deepLink(fr));
+        // Same server snapshot again: the ack holds.
+        ReportWatch.applyUnread(fr, un);
+        eq("ack.hold", 2, fr.badgeCount());
+        // A new united report arrives (server 3 -> 4): only the new one counts.
+        ReportWatch.applyUnread(fr, ReportWatch.parseUnread("{\"lanes\":{},\"unread\":{\"stock\":2,\"claims\":0,\"united\":4},\"unread_total\":6}"));
+        eq("ack.newReport", 3, fr.badgeCount());
+        eq("ack.newReport.lane", 1, fr.laneBadge("united"));
+        // Owner reads on the server (united 4 -> 1): ack shrinks to 1, nothing extra counted.
+        ReportWatch.applyUnread(fr, ReportWatch.parseUnread("{\"lanes\":{},\"unread\":{\"stock\":1,\"claims\":0,\"united\":1},\"unread_total\":2}"));
+        eq("reconcile.read", 1, fr.badgeCount());
+        eq("reconcile.title", "New report: StockBot", ReportWatch.notificationTitle(fr));
+        // Persistence keeps server counts and acks.
+        ReportWatch.State fr2 = ReportWatch.State.fromJson(fr.toJson());
+        ok("json.serverKnown", fr2.serverKnown);
+        eq("json.server.badge", 1, fr2.badgeCount());
+        eq("json.ack.united", 1, fr2.ack.get("united"));
+        // Everything read: badge clears to 0 (the notification is cancelled at 0).
+        ReportWatch.applyUnread(fr2, ReportWatch.parseUnread("{\"lanes\":{},\"unread\":{\"stock\":0,\"claims\":0,\"united\":0},\"unread_total\":0}"));
+        eq("clear.zero.badge", 0, fr2.badgeCount());
+        ok("clear.zero.lanes", fr2.badgeLanes().isEmpty());
+        ok("clear.zero.ackDropped", fr2.ack.isEmpty());
+        // After everything was read, a new united report counts again (ack was dropped at 0).
+        ReportWatch.applyUnread(fr2, ReportWatch.parseUnread("{\"lanes\":{},\"unread\":{\"united\":1},\"unread_total\":1}"));
+        eq("afterZero.new", 1, fr2.badgeCount());
+        eq("afterZero.title", "New report: United", ReportWatch.notificationTitle(fr2));
+        // A fresh lane the server already counts as read does not stay on the badge.
+        ReportWatch.State rd = new ReportWatch.State();
+        ReportWatch.apply(rd, m1);
+        ok("readElsewhere.fresh", !ReportWatch.apply(rd, ReportWatch.parseLatestMeta(meta(s2, c1, "null"))).isEmpty());
+        ReportWatch.applyUnread(rd, ReportWatch.parseUnread("{\"lanes\":{},\"unread\":{\"stock\":0,\"claims\":0},\"unread_total\":0}"));
+        eq("readElsewhere.badge", 0, rd.badgeCount());
+        ok("readElsewhere.localCleared", rd.unread.isEmpty());
+        // unread_total without a per-lane map is used as-is.
+        ReportWatch.State tot = new ReportWatch.State();
+        ReportWatch.applyUnread(tot, ReportWatch.parseUnread("{\"lanes\":{},\"unread_total\":7}"));
+        eq("totalOnly.badge", 7, tot.badgeCount());
+        // Old server (no unread data): PB-279 lane-count fallback stays.
+        ReportWatch.State legacyS = new ReportWatch.State();
+        ReportWatch.applyUnread(legacyS, ReportWatch.parseUnread("{\"lanes\":{}}"));
+        ok("legacy.notServer", !legacyS.serverKnown);
+
         long now = 1_800_000_000_000L;
         long day = 24L * 3600L * 1000L;
         eq("policy.7d", 7L * day, SessionPolicy.TRUSTED_MS);
