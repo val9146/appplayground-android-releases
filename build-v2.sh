@@ -30,9 +30,9 @@ rm -rf "$TO"; mkdir -p "$TO"
 javac -encoding UTF-8 -nowarn -cp "$T/json.jar" -d "$TO" \
   "$S/Models.java" "$S/DisplayText.java" "$S/HealthSources.java" "$S/HealthModel.java" "$S/Offers.java" \
   "$S/UpdateChecker.java" "$S/ReportWatch.java" "$S/SessionPolicy.java" "$S/BiometricPolicy.java" \
-  "$S/TravelModel.java" "$S/UnitedModel.java" "$S/ReportDesign.java" "$S/Comments.java" "$S/FoldGrid.java" "$S/ProposalId.java" \
-  "$T/ParserTest.java" "$T/NotifySessionTest.java" "$T/BiometricTest.java" "$T/TravelTest.java" "$T/UnitedTest.java" "$T/ReportDesignTest.java" "$T/CommentsTest.java" "$T/ShoppedTest.java" "$T/ProposalIdTest.java" "$T/ProposalLayoutTest.java"
-for t in ParserTest NotifySessionTest BiometricTest TravelTest UnitedTest ReportDesignTest CommentsTest ShoppedTest ProposalIdTest ProposalLayoutTest; do
+  "$S/TravelModel.java" "$S/UnitedModel.java" "$S/ReportDesign.java" "$S/Comments.java" "$S/FoldGrid.java" "$S/ProposalId.java" "$S/ReturnDecisions.java" \
+  "$T/ParserTest.java" "$T/NotifySessionTest.java" "$T/BiometricTest.java" "$T/TravelTest.java" "$T/UnitedTest.java" "$T/ReportDesignTest.java" "$T/CommentsTest.java" "$T/ShoppedTest.java" "$T/ProposalIdTest.java" "$T/ProposalLayoutTest.java" "$T/ReturnDecisionsTest.java" "$T/ReturnLayoutTest.java"
+for t in ParserTest NotifySessionTest BiometricTest TravelTest UnitedTest ReportDesignTest CommentsTest ShoppedTest ProposalIdTest ProposalLayoutTest ReturnDecisionsTest ReturnLayoutTest; do
   java -cp "$TO:$T/json.jar" "space.appplayground.app.$t"
 done
 echo BUILD_V2_OK

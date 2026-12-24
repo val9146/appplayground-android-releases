@@ -300,22 +300,28 @@ public final class ReportRenderers {
 
     // ---- 2. RETURN TRACK ----------------------------------------------------
 
-    public static void renderReturns(Context ctx, LinearLayout root, Models.ReportRow row,
-                                     boolean isLatest, String today, boolean wide,
-                                     String activeFilter, ReturnActions actions) {
-        // PB-289 v2.6.2: United-style KPI strip + one searchable / filterable / sortable
-        // returns table. Tapping a row still opens the "Save timeline" dialog.
+    public static void renderReturns(final Context ctx, LinearLayout root, final Models.ReportRow row,
+                                     final boolean isLatest, final String today, final boolean wide,
+                                     String activeFilter, final ReturnActions actions, final ReturnPanel.Host host) {
+        // PB-304 v2.6.6: modern Return Track (United Day/Light). 4 equal KPI tiles (open,
+        // open amount, paid, archived), then uniform return cards (2 columns unfolded, 1 on
+        // the cover) each with Paid + Archive, then the Paid and Archived history sections.
+        // Tapping "Edit timeline" still opens the "Save timeline" dialog (PB-288).
         final JSONObject x = row.data != null ? row.data : new JSONObject();
         final JSONObject owner = row.owner != null ? row.owner : new JSONObject();
         final List<JSONObject> all = ReportDesign.objs(x.optJSONArray("items"));
         ReportKit.LaneState ls = ReportKit.state("returns", row);
+        final boolean canDecide = isLatest && host != null && Models.isNonEmpty(row.date);
+        final java.util.Map<String, ReturnDecisions.Decision> local = ReturnPanel.local();
+        ReturnDecisions.Totals t = ReturnDecisions.totals(all, owner, local);
+        ReturnDecisions.Split split = ReturnDecisions.split(all, owner, local);
 
-        ReportKit.add(ctx, root, ReportKit.kpiGrid(ctx, ReportDesign.returnsKpis(all), wide));
+        ReportKit.add(ctx, root, ReportKit.kpiGrid(ctx, ReturnDecisions.kpis(t), wide));
 
-        LinearLayout sec = ReportKit.section(ctx, "RETURN TRACK", "Returns", ReportKit.items(all.size(), "item"));
+        LinearLayout sec = ReportKit.section(ctx, "RETURN TRACK", "Open returns", Models.fmtNum(split.active.size(), 0) + " awaiting your decision");
         LinearLayout bar = ReportKit.hbox(ctx);
         TextView hint = ReportKit.muted(ctx, isLatest
-                ? "Tap a return to open its timeline (stage dates and owner notes)."
+                ? "Mark each return Paid or Archive when it is settled. Edit timeline changes stage dates."
                 : "Viewing an archive snapshot (read-only).");
         bar.addView(hint, ReportKit.weight(1f));
         TextView pdf = ReportKit.button(ctx, "Friday PDF", false);
@@ -325,122 +331,219 @@ public final class ReportRenderers {
         plp.leftMargin = UiKit.dp(ctx, 10);
         bar.addView(pdf, plp);
         sec.addView(bar, ReportKit.top(ctx, 8));
-
-        List<ReportDesign.Col> cols = ReportDesign.returnsCols();
-        cols.add(new ReportDesign.Col("notes", "Notes", "long", r -> {
-            JSONObject own = owner.optJSONObject(r.optString("id", ""));
-            return ReportDesign.join(Models.optStringOrNull(r, "notes"), own != null ? Models.optStringOrNull(own, "notes") : null);
-        }));
-        ReportKit.TableOpts o = new ReportKit.TableOpts();
-        o.name = "returns";
-        o.unit = "returns";
-        o.placeholder = "Search vendor, product, status, notes…";
-        o.titleKey = "product";
-        o.filter = Models::returnStatus;
-        o.extraPills = new ArrayList<>();
-        o.extraPills.add(new String[]{"Open", "Open"});
-        o.text = r -> {
-            JSONObject own = owner.optJSONObject(r.optString("id", ""));
-            return new Object[]{r, own != null ? own.opt("notes") : null, Models.returnStatus(r)};
-        };
-        o.onRow = item -> showReturnEditDialog(ctx, row, item, owner.optJSONObject(item.optString("id", "")), isLatest, today, actions);
-        o.empty = "No returns in this report yet.";
-        o.limit = 200;
-        ReportDesign.Query q = ls.table("returns-items", "", 1);
-        if (activeFilter != null && !"All".equals(activeFilter) && q.filter.isEmpty() && !ls.isOpen("returns-filter-seeded")) {
-            q.filter = activeFilter;
+        View status = ReturnPanel.statusLine(ctx);
+        if (status != null) sec.addView(status, ReportKit.top(ctx, 8));
+        if (t.discrepancyCount > 0) {
+            sec.addView(flagBox(ctx, "Return Bot flagged " + t.discrepancyCount + (t.discrepancyCount == 1 ? " discrepancy" : " discrepancies"),
+                    "Its numbers differ from your entry on the card" + (t.discrepancyCount == 1 ? "" : "s") + " marked \u26A0 Discrepancy.", true), ReportKit.top(ctx, 8));
         }
-        ls.open.add("returns-filter-seeded");
-        sec.addView(ReportKit.table(ctx, "returns-items", all, cols, o, ls, wide, ReportDesign::returnsMatch), ReportKit.top(ctx, 10));
+        sec.addView(returnGrid(ctx, split.active, all, owner, local, row, canDecide, today, wide, actions, host,
+                "No open returns \u2014 everything is paid or archived."), ReportKit.top(ctx, 10));
         ReportKit.add(ctx, root, sec);
+
+        LinearLayout paid = ReportKit.section(ctx, "COMPLETED", "Paid",
+                Models.fmtNum(split.paid.size(), 0) + " paid \u00B7 " + Models.fmtUsd(t.paidAmount));
+        paid.addView(returnGrid(ctx, split.paid, all, owner, local, row, false, today, wide, actions, host,
+                "Nothing marked paid yet."), ReportKit.top(ctx, 10));
+        ReportKit.add(ctx, root, paid);
+
+        LinearLayout arch = ReportKit.section(ctx, "HISTORY", "Archived", Models.fmtNum(split.archived.size(), 0) + " archived");
+        arch.addView(returnGrid(ctx, split.archived, all, owner, local, row, false, today, wide, actions, host,
+                "Nothing archived yet."), ReportKit.top(ctx, 10));
+        ReportKit.add(ctx, root, arch);
 
         ReportKit.add(ctx, root, ReportKit.more(ctx, "More details", ReportKit.without(x, ReportKit.set("items", "images")), ls, wide));
     }
 
-    private static LinearLayout buildReturnCard(Context ctx, JSONObject item, JSONObject ownObj, String status) {
-        LinearLayout c = new LinearLayout(ctx);
-        c.setOrientation(LinearLayout.VERTICAL);
-        c.setBackground(UiKit.rippleCard(ctx, UiKit.CARD, UiKit.BORDER, 14));
-        int p = UiKit.dp(ctx, 14);
-        c.setPadding(p, p, p, p);
-
-        LinearLayout top = new LinearLayout(ctx);
-        top.setOrientation(LinearLayout.HORIZONTAL);
-        top.setGravity(Gravity.TOP);
-
-        LinearLayout left = new LinearLayout(ctx);
-        left.setOrientation(LinearLayout.VERTICAL);
-        String vendor = Models.optStringOrNull(item, "vendor");
-        if (vendor != null) {
-            left.addView(UiKit.eyebrow(ctx, vendor, UiKit.GREEN));
+    /** Uniform return cards: equal width, equal height per row; 2 columns unfolded, 1 folded. */
+    private static View returnGrid(Context ctx, List<JSONObject> list, List<JSONObject> all, JSONObject owner,
+                                   java.util.Map<String, ReturnDecisions.Decision> local, Models.ReportRow row,
+                                   boolean canDecide, String today, boolean wide, ReturnActions actions,
+                                   ReturnPanel.Host host, String empty) {
+        if (list.isEmpty()) {
+            TextView t = ReportKit.text(ctx, empty, 13, ReportKit.MUT2, false);
+            t.setGravity(Gravity.CENTER);
+            t.setBackground(UiKit.roundRect(ReportKit.ROW_ALT, 0xFFCBD5E1, UiKit.dp(ctx, 1), UiKit.dp(ctx, 12)));
+            int p = UiKit.dp(ctx, 14);
+            t.setPadding(p, p, p, p);
+            return t;
         }
-        String prod = Models.optStringOrNull(item, "product");
-        if (prod == null) prod = Models.optStringOrNull(item, "item");
-        TextView prodTv = UiKit.h2(ctx, prod == null ? "Return item" : prod);
-        prodTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+        List<View> cards = new ArrayList<>();
+        for (JSONObject item : ReturnDecisions.ordered(list)) {
+            String id = item.optString("id", "");
+            ReturnDecisions.Decision d = ReturnDecisions.decisionOf(owner, id, local);
+            cards.add(buildReturnCard(ctx, item, owner.optJSONObject(id), d, canDecide && d == null
+                    ? ReturnPanel.actions(ctx, host, row, item, today) : null,
+                    canDecide && d == null ? (View.OnClickListener) v -> showReturnEditDialog(ctx, row, item, owner.optJSONObject(id), true, today, actions) : null));
+        }
+        return UiKit.equalGrid(ctx, cards, FoldGrid.sectionCols(2, wide), 12);
+    }
+
+    private static View flagBox(Context ctx, String head, String body, boolean bad) {
+        LinearLayout b = ReportKit.vbox(ctx);
+        b.setBackground(UiKit.roundRect(bad ? 0xFFFEF2F2 : 0xFFFFFBEB, bad ? 0xFFFECACA : 0xFFFDE68A, UiKit.dp(ctx, 1), UiKit.dp(ctx, 10)));
+        int p = UiKit.dp(ctx, 9);
+        b.setPadding(p + UiKit.dp(ctx, 1), p, p + UiKit.dp(ctx, 1), p);
+        TextView h = ReportKit.text(ctx, head.toUpperCase(Locale.US), 10, bad ? 0xFFB91C1C : 0xFF92400E, true);
+        h.setLetterSpacing(0.05f);
+        b.addView(h);
+        if (body != null && !body.isEmpty()) b.addView(ReportKit.text(ctx, body, 12.5f, bad ? 0xFF7F1D1D : 0xFF78350F, false));
+        return b;
+    }
+
+    /** One stage tile (Requested / Sent / Received / Hit Quicken): green when set. */
+    private static View stageTile(Context ctx, String label, String value) {
+        LinearLayout c = ReportKit.vbox(ctx);
+        boolean on = value != null;
+        c.setBackground(UiKit.roundRect(on ? 0xFFECFDF5 : ReportKit.ROW_ALT, on ? 0xFFA7F3D0 : ReportKit.LINE, UiKit.dp(ctx, 1), UiKit.dp(ctx, 10)));
+        c.setPadding(UiKit.dp(ctx, 8), UiKit.dp(ctx, 6), UiKit.dp(ctx, 8), UiKit.dp(ctx, 6));
+        TextView l = ReportKit.text(ctx, label.toUpperCase(Locale.US), 10, ReportKit.MUT, true);
+        l.setSingleLine(true);
+        l.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        l.setLetterSpacing(0.04f);
+        c.addView(l);
+        TextView v = ReportKit.text(ctx, on ? value : "\u2014", 12.5f, ReportKit.INK, true);
+        v.setSingleLine(true);
+        v.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        c.addView(v);
+        return c;
+    }
+
+    private static String stageDay(String v) {
+        if (v == null) return null;
+        return v.matches("^\\d{4}-\\d{2}-\\d{2}$") ? Models.fmtDay(v) : v;
+    }
+
+    /**
+     * PB-304: modern return card. Vendor eyebrow, product title, amount + id, status chips
+     * (status, "Unverified (OnePay)", "⚠ Discrepancy", Paid / Archived), a 2x2 stage grid,
+     * evidence / bot notes / owner notes, the discrepancy box, the decision details and, at
+     * the bottom, Paid + Archive (open cards) and "Edit timeline".
+     */
+    static LinearLayout buildReturnCard(Context ctx, JSONObject item, JSONObject ownObj,
+                                        ReturnDecisions.Decision d, View decisionActions,
+                                        View.OnClickListener onEdit) {
+        ReturnDecisions.Flags f = ReturnDecisions.flags(item);
+        LinearLayout c = ReportKit.vbox(ctx);
+        int border = f.discrepancy ? 0xFFFCA5A5 : ReportKit.LINE;
+        c.setBackground(UiKit.roundRect(d != null && !d.isPaid() ? ReportKit.ROW_ALT : Color.WHITE, border, UiKit.dp(ctx, f.discrepancy ? 2 : 1), UiKit.dp(ctx, 14)));
+        int p = UiKit.dp(ctx, 12);
+        c.setPadding(p + UiKit.dp(ctx, 2), p, p + UiKit.dp(ctx, 2), p);
+
+        LinearLayout top = ReportKit.hbox(ctx);
+        top.setGravity(Gravity.TOP);
+        LinearLayout left = ReportKit.vbox(ctx);
+        String vendor = Models.optStringOrNull(item, "vendor");
+        if (vendor != null) left.addView(ReportKit.eyebrow(ctx, vendor.toUpperCase(Locale.US)));
+        TextView prodTv = ReportKit.text(ctx, ReturnPanel.title(item), 14.5f, ReportKit.NAVY, true);
+        prodTv.setMaxLines(3);
+        prodTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
         left.addView(prodTv);
         top.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        LinearLayout right = new LinearLayout(ctx);
-        right.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout right = ReportKit.vbox(ctx);
         right.setGravity(Gravity.END);
         double amt = Models.isFiniteDouble(item.opt("amount")) ? item.optDouble("amount") : 0;
-        TextView amtTv = new TextView(ctx);
-        amtTv.setText(Models.fmtUsd(amt));
-        amtTv.setTextColor(UiKit.TEXT);
-        amtTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        amtTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        TextView amtTv = ReportKit.text(ctx, Models.fmtUsd(amt), 17, ReportKit.INK, true);
+        amtTv.setGravity(Gravity.END);
         right.addView(amtTv);
-        TextView pill = UiKit.pill(ctx, status, Models.pillTone(status));
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        plp.topMargin = UiKit.dp(ctx, 4);
-        right.addView(pill, plp);
-        top.addView(right);
+        TextView idTv = ReportKit.text(ctx, item.optString("id", ""), 11, ReportKit.MUT2, true);
+        idTv.setGravity(Gravity.END);
+        right.addView(idTv);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.leftMargin = UiKit.dp(ctx, 10);
+        top.addView(right, rlp);
         c.addView(top);
 
-        UiKit.addGap(ctx, c, 8);
-        String dStr = Models.optStringOrNull(item, "date");
-        if (dStr == null) dStr = Models.optStringOrNull(item, "requested");
-        String timeStr = Models.optStringOrNull(item, "time");
-        String when = (dStr != null ? Models.fmtDay(dStr) : "—") + (timeStr != null ? " · " + timeStr : "");
-        String sentOut = Models.optStringOrNull(item, "sent_out");
-        String sent = sentOut != null ? (sentOut.matches("^\\d{4}-\\d{2}-\\d{2}$") ? Models.fmtDay(sentOut) : sentOut)
-                : Models.fmtDay(Models.optStringOrNull(item, "sent"));
-        String recv = Models.fmtDay(Models.optStringOrNull(item, "received"));
-        String qk = Models.fmtDay(Models.optStringOrNull(item, "hit_quicken"));
-
-        LinearLayout r1 = UiKit.gridRow(ctx, 8);
-        r1.addView(miniMeta(ctx, "Date / Time", when), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        r1.addView(miniMeta(ctx, "Sent Out", sent.isEmpty() ? "—" : sent), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        c.addView(r1);
-        UiKit.addGap(ctx, c, 5);
-        LinearLayout r2 = UiKit.gridRow(ctx, 8);
-        r2.addView(miniMeta(ctx, "Received", recv.isEmpty() ? "—" : recv), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        r2.addView(miniMeta(ctx, "Hit Quicken", qk.isEmpty() ? "—" : qk), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        c.addView(r2);
-
-        String notes = Models.optStringOrNull(item, "notes");
-        String ownNotes = ownObj != null ? Models.optStringOrNull(ownObj, "notes") : null;
-        if (notes != null || ownNotes != null) {
-            UiKit.addGap(ctx, c, 8);
-            LinearLayout nBox = new LinearLayout(ctx);
-            nBox.setOrientation(LinearLayout.VERTICAL);
-            nBox.setBackground(UiKit.roundRect(0xFFF3F6F6, Color.TRANSPARENT, 0, UiKit.dp(ctx, 10)));
-            int np = UiKit.dp(ctx, 9);
-            nBox.setPadding(np, np, np, np);
-            if (notes != null) {
-                nBox.addView(UiKit.eyebrow(ctx, "Notes", UiKit.MUTED));
-                nBox.addView(UiKit.bodyText(ctx, notes));
+        // Chips: status, verification, discrepancy, decision. Wrap onto lines of 2.
+        List<View> chips = new ArrayList<>();
+        chips.add(ReportKit.badge(ctx, Models.returnStatus(item)));
+        if (f.onepay) chips.add(ReportKit.badge(ctx, ReturnDecisions.ONEPAY_LABEL, "warn"));
+        else if (!f.verificationLabel.isEmpty()) chips.add(ReportKit.badge(ctx, f.verificationLabel, "verified".equals(f.verification) ? "good" : "sky"));
+        if (f.discrepancy) chips.add(ReportKit.badge(ctx, "\u26A0 Discrepancy", "bad"));
+        if (d != null) chips.add(ReportKit.badge(ctx, d.isPaid() ? "Paid" : "Archived", d.isPaid() ? "good" : ""));
+        for (int i = 0; i < chips.size(); i += 2) {
+            LinearLayout cr = ReportKit.hbox(ctx);
+            for (int j = i; j < Math.min(i + 2, chips.size()); j++) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (j > i) lp.leftMargin = UiKit.dp(ctx, 6);
+                ((TextView) chips.get(j)).setMaxWidth(UiKit.dp(ctx, 240));
+                cr.addView(chips.get(j), lp);
             }
-            if (ownNotes != null) {
-                if (notes != null) UiKit.addGap(ctx, nBox, 6);
-                nBox.addView(UiKit.eyebrow(ctx, "Owner notes", UiKit.GREEN));
-                nBox.addView(UiKit.bodyText(ctx, ownNotes));
-            }
-            c.addView(nBox);
+            c.addView(cr, ReportKit.top(ctx, i == 0 ? 8 : 5));
         }
+
+        // Stages: 2x2 grid (labels never break mid-word).
+        String sentOut = Models.optStringOrNull(item, "sent_out");
+        String sent = sentOut != null && sentOut.matches("^\\d{4}-\\d{2}-\\d{2}$") ? sentOut
+                : Models.optStringOrNull(item, "sent") != null ? Models.optStringOrNull(item, "sent") : sentOut;
+        List<View> st = new ArrayList<>();
+        st.add(stageTile(ctx, "Requested", stageDay(Models.optStringOrNull(item, "requested"))));
+        st.add(stageTile(ctx, "Sent", stageDay(sent)));
+        st.add(stageTile(ctx, "Received", stageDay(Models.optStringOrNull(item, "received"))));
+        st.add(stageTile(ctx, "Hit Quicken", stageDay(Models.optStringOrNull(item, "hit_quicken"))));
+        c.addView(UiKit.equalGrid(ctx, st, 2, 6), ReportKit.top(ctx, 8));
+
+        String ev = Models.optStringOrNull(item, "evidence");
+        if (ev != null) c.addView(labelled(ctx, "Evidence", ev, ReportKit.MUT, 4), ReportKit.top(ctx, 8));
+        String notes = Models.optStringOrNull(item, "notes");
+        if (notes != null) c.addView(labelled(ctx, "Return Bot notes", notes, ReportKit.MUT, 4), ReportKit.top(ctx, 6));
+        String ownNotes = ownObj != null ? Models.optStringOrNull(ownObj, "notes") : null;
+        if (ownNotes != null) c.addView(labelled(ctx, "Your notes", ownNotes, ReportKit.BLUE, 4), ReportKit.top(ctx, 6));
+        if (f.discrepancy) {
+            c.addView(flagBox(ctx, "Discrepancy \u00B7 Return Bot's numbers differ from yours",
+                    f.note.isEmpty() ? "Return Bot found a mismatch" : f.note, true), ReportKit.top(ctx, 8));
+        } else if (f.onepay && !f.note.isEmpty()) {
+            c.addView(flagBox(ctx, ReturnDecisions.ONEPAY_LABEL, f.note, false), ReportKit.top(ctx, 8));
+        }
+
+        if (d != null) {
+            View line = ReportKit.divider(ctx);
+            c.addView(line, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(ctx, 1)));
+            ((LinearLayout.LayoutParams) line.getLayoutParams()).topMargin = UiKit.dp(ctx, 8);
+            if (d.isPaid()) {
+                List<View> kv = new ArrayList<>();
+                kv.add(labelled(ctx, "Date paid", d.paidDate != null ? Models.fmtDay(d.paidDate) : "\u2014", ReportKit.MUT, 2));
+                kv.add(labelled(ctx, "Card", d.card != null ? d.card : d.originalMethod ? "Original payment method" : "\u2014", ReportKit.MUT, 2));
+                c.addView(UiKit.equalGrid(ctx, kv, 2, 8), ReportKit.top(ctx, 8));
+                if (d.originalMethod) c.addView(labelled(ctx, "Original payment method", "Return Bot will look it up and finalize", ReportKit.MUT, 3), ReportKit.top(ctx, 6));
+                if (d.notes != null) c.addView(labelled(ctx, "Notes", d.notes, ReportKit.MUT, 6), ReportKit.top(ctx, 6));
+            } else {
+                c.addView(labelled(ctx, ReturnDecisions.ARCHIVE_PROMPT, d.notes != null ? d.notes : "\u2014", ReportKit.MUT, 8), ReportKit.top(ctx, 8));
+            }
+            c.addView(labelled(ctx, "Return Bot", d.acknowledged() ? "Acknowledged" : "Awaiting Return Bot", ReportKit.MUT, 2), ReportKit.top(ctx, 6));
+        }
+
+        // Bottom: Paid + Archive, then Edit timeline (open cards only). A flexible spacer
+        // keeps the buttons on the same baseline in equal-height rows.
+        View spacer = new View(ctx);
+        c.addView(spacer, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        if (decisionActions != null) c.addView(decisionActions, ReportKit.top(ctx, 10));
+        if (onEdit != null) {
+            TextView edit = ReportKit.text(ctx, "Edit timeline", 13, ReportKit.BLUE, true);
+            edit.setGravity(Gravity.CENTER);
+            edit.setMinHeight(UiKit.dp(ctx, 44));
+            edit.setClickable(true);
+            edit.setFocusable(true);
+            edit.setContentDescription("Edit timeline: " + ReturnPanel.title(item));
+            edit.setOnClickListener(onEdit);
+            c.addView(edit, ReportKit.top(ctx, 2));
+        }
+        c.setContentDescription(ReturnPanel.title(item) + ", " + Models.fmtUsd(amt) + ", " + Models.returnStatus(item)
+                + (f.discrepancy ? ", discrepancy" : "") + (f.onepay ? ", " + ReturnDecisions.ONEPAY_LABEL : "")
+                + (d != null ? (d.isPaid() ? ", paid" : ", archived") : ""));
         return c;
+    }
+
+    private static View labelled(Context ctx, String label, String value, int labelColor, int maxLines) {
+        LinearLayout ll = ReportKit.vbox(ctx);
+        TextView lb = ReportKit.text(ctx, label.toUpperCase(Locale.US), 10, labelColor, true);
+        lb.setLetterSpacing(0.04f);
+        ll.addView(lb);
+        TextView v = ReportKit.text(ctx, value, 12.5f, 0xFF334155, false);
+        v.setMaxLines(maxLines);
+        v.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        ll.addView(v);
+        return ll;
     }
 
     private static LinearLayout miniMeta(Context ctx, String label, String value) {

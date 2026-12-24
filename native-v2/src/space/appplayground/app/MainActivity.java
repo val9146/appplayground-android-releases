@@ -103,6 +103,21 @@ public class MainActivity extends Activity {
             rerenderDetailKeepScroll();
         }
     };
+    // PB-304 v2.6.6: Paid / Archive on Return Track items (latest returns report).
+    private final ReturnPanel.Host returnHost = new ReturnPanel.Host() {
+        @Override public ApiClient api() { return api; }
+        @Override public java.util.concurrent.ExecutorService bg() { return bg; }
+        @Override public Handler ui() { return ui; }
+        @Override public void onSessionExpired() { forceSignOutLocal(); }
+        @Override public void rerender(String key) {
+            if (!signedIn || !"returns".equals(activeLane) || selectedRow == null || key == null
+                    || !key.equals(selectedRow.key)) return;
+            rerenderDetailKeepScroll();
+        }
+        @Override public void refresh() {
+            if (signedIn) fetchLane("returns", false);
+        }
+    };
     /** PB-286 v2.6.1: United Pay & Flights ledger UI state (search, filters, toggles). */
     private final UnitedScreen.State unitedState = new UnitedScreen.State();
     private String pendingDeepLink = null;
@@ -1904,7 +1919,7 @@ public class MainActivity extends Activity {
                                     }
                                 });
                             }
-                        });
+                        }, returnHost);
                 break;
             case "health":
                 ReportRenderers.renderHealth(this, body, selectedRow, wide);

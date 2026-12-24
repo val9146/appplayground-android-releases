@@ -468,6 +468,50 @@ public final class ApiClient {
         }
     }
 
+    // ---- PB-304 v2.6.6: Return Track Paid / Archive ----
+
+    /**
+     * POST /api/returns/decision (owner session, Origin + JSON via request()). A paid decision
+     * without a valid paid_date is refused locally (and with 400 by the server).
+     * 201 created / 200 already decided -> Result; 401 -> session cleared; else ApiException.
+     */
+    public ReturnDecisions.Result decideReturn(String date, String id, String decision, String paidDate,
+                                               String card, boolean originalMethod, String notes,
+                                               String today) throws IOException {
+        if (!ReturnDecisions.validDecision(decision)) throw new ApiException(400, "Invalid decision.");
+        String body;
+        try {
+            body = ReturnDecisions.payload(date, id, decision, paidDate, card, originalMethod, notes, today);
+        } catch (IllegalArgumentException e) {
+            throw new ApiException(400, e.getMessage());
+        }
+        HttpResp r = request("POST", ReturnDecisions.PATH, body, true);
+        checkAuth(r);
+        if (r.code < 200 || r.code >= 300) {
+            throw new ApiException(r.code, Models.parseErrorMessage(r.body, "Could not save your decision."));
+        }
+        try {
+            return ReturnDecisions.parseResult(r.body, id, decision);
+        } catch (Exception e) {
+            // 2xx means it was recorded even if the body is unreadable.
+            return new ReturnDecisions.Result(r.code == 201, id, null);
+        }
+    }
+
+    /** GET /api/returns/decisions -> every decision (newest first). */
+    public List<ReturnDecisions.Decision> listReturnDecisions() throws IOException {
+        HttpResp r = request("GET", ReturnDecisions.LIST_PATH, null, true);
+        checkAuth(r);
+        if (r.code < 200 || r.code >= 300) {
+            throw new ApiException(r.code, Models.parseErrorMessage(r.body, "Could not load return decisions."));
+        }
+        try {
+            return ReturnDecisions.parseList(r.body);
+        } catch (Exception e) {
+            throw new ApiException(500, "Could not read return decisions.");
+        }
+    }
+
     /**
      * Fetches single-use 30s SSO launch URL by stopping at the 302 redirect.
      */
