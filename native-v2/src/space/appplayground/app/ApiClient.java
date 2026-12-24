@@ -388,6 +388,50 @@ public final class ApiClient {
         return states;
     }
 
+    // ---- PB-291 v2.6.3: owner comments / bot update requests (delivered via MCP) ----
+
+    /** GET /api/reports/:lane/:date/:type[/:trip]/comments -> newest first. */
+    public List<Comments.Comment> listComments(String lane, String reportKey) throws IOException {
+        String path = Comments.path(lane, reportKey);
+        if (path == null) throw new ApiException(400, "Comments are not available for this report.");
+        HttpResp r = request("GET", path, null, true);
+        checkAuth(r);
+        if (r.code < 200 || r.code >= 300) {
+            throw new ApiException(r.code, Models.parseErrorMessage(r.body, "Could not load comments."));
+        }
+        try {
+            return Comments.parseList(r.body);
+        } catch (Exception e) {
+            throw new ApiException(500, "Could not read comments.");
+        }
+    }
+
+    /** POST /api/reports/:lane/:date/:type[/:trip]/comments { text } -> the saved comment. */
+    public Comments.Comment addComment(String lane, String reportKey, String text) throws IOException {
+        String path = Comments.path(lane, reportKey);
+        if (path == null) throw new ApiException(400, "Comments are not available for this report.");
+        String err = Comments.validate(text);
+        if (err != null) throw new ApiException(400, err);
+        HttpResp r = request("POST", path, Comments.payload(text), true);
+        checkAuth(r);
+        if (r.code < 200 || r.code >= 300) {
+            throw new ApiException(r.code, Models.parseErrorMessage(r.body, "Could not send your comment."));
+        }
+        return Comments.parseOne(r.body);
+    }
+
+    /** POST .../comments/:id/resolve { resolution_note? } -> the resolved comment. */
+    public Comments.Comment resolveComment(String lane, String reportKey, String id, String note) throws IOException {
+        String path = Comments.resolvePath(lane, reportKey, id);
+        if (path == null) throw new ApiException(400, "Could not resolve this comment.");
+        HttpResp r = request("POST", path, Comments.resolvePayload(note), true);
+        checkAuth(r);
+        if (r.code < 200 || r.code >= 300) {
+            throw new ApiException(r.code, Models.parseErrorMessage(r.body, "Could not resolve this comment."));
+        }
+        return Comments.parseOne(r.body);
+    }
+
     /**
      * Fetches single-use 30s SSO launch URL by stopping at the 302 redirect.
      */

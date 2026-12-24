@@ -370,29 +370,33 @@ public final class ReportKit {
 
     // ---- KPI grid -------------------------------------------------------------------
 
+    /**
+     * PB-291 v2.6.3: KPI grid with the Z Fold column rules (FoldGrid.kpiCols: 2 folded,
+     * 4 unfolded, 2/3 when that keeps the rows balanced). Every box has the same width
+     * and every box in a row the same height.
+     */
     public static View kpiGrid(Context ctx, List<ReportDesign.Kpi> kpis, boolean wide) {
-        return kpiGrid(ctx, kpis, wide ? 4 : 2);
+        return kpiGrid(ctx, kpis, FoldGrid.kpiCols(kpis.size(), wide));
     }
 
     public static View kpiGrid(Context ctx, List<ReportDesign.Kpi> kpis, int cols) {
-        LinearLayout grid = vbox(ctx);
-        cols = Math.max(1, cols);
-        for (int i = 0; i < kpis.size(); i += cols) {
-            LinearLayout row = UiKit.gridRow(ctx, 10);
-            for (int j = 0; j < cols; j++) {
-                if (i + j < kpis.size()) UiKit.addGridCell(ctx, row, kpi(ctx, kpis.get(i + j)), 10, j == 0);
-                else UiKit.addGridSpacer(ctx, row, 10);
-            }
-            grid.addView(row, UiKit.matchWrap(i == 0 ? 0 : dp(ctx, 10)));
-        }
-        return grid;
+        List<View> cells = new ArrayList<>();
+        for (ReportDesign.Kpi k : kpis) cells.add(kpi(ctx, k));
+        return UiKit.equalGrid(ctx, cells, cols, FoldGrid.GAP_DP);
+    }
+
+    /** Equal-size row(s) of section cards: 2 columns unfolded, stacked folded. */
+    public static View cardRow(Context ctx, List<View> cards, boolean wide) {
+        List<View> list = new ArrayList<>();
+        for (View v : cards) if (v != null) list.add(v);
+        return UiKit.equalGrid(ctx, list, FoldGrid.sectionCols(list.size(), wide), 12);
     }
 
     public static View kpi(Context ctx, ReportDesign.Kpi k) {
         LinearLayout c = vbox(ctx);
         c.setBackground(UiKit.roundRect(Color.WHITE, LINE, dp(ctx, 1), dp(ctx, 14)));
         c.setPadding(dp(ctx, 13), dp(ctx, 12), dp(ctx, 13), dp(ctx, 12));
-        c.setMinimumHeight(dp(ctx, 92));
+        c.setMinimumHeight(dp(ctx, FoldGrid.KPI_MIN_DP));
         if ("navy".equals(k.tone)) {
             View bar = new View(ctx);
             bar.setBackground(UiKit.roundRect(BLUE, Color.TRANSPARENT, 0, dp(ctx, 2)));
@@ -402,7 +406,7 @@ public final class ReportKit {
         }
         TextView l = text(ctx, k.label.toUpperCase(java.util.Locale.US), 10.5f, MUT, true);
         l.setLetterSpacing(0.05f);
-        l.setMaxLines(2);
+        l.setMaxLines(FoldGrid.LABEL_LINES);
         l.setEllipsize(TextUtils.TruncateAt.END);
         c.addView(l);
         TextView v = text(ctx, k.value, k.value.length() > 14 ? 16 : 20, toneColor(k.tone), true);

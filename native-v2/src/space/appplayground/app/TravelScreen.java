@@ -84,11 +84,9 @@ public final class TravelScreen {
             LinearLayout left = vbox(ctx);
             left.addView(cal, UiKit.matchWrap(0));
             if (dayPanel != null) { gap(ctx, left, 12); left.addView(dayPanel, UiKit.matchWrap(0)); }
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.55f);
-            row.addView(left, lp);
-            LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            rp.leftMargin = UiKit.dp(ctx, 14);
-            row.addView(tripsCard, rp);
+            // PB-291: calendar column and trips card are 2 equal columns of equal height.
+            UiKit.addEqualCell(ctx, row, left, 12, true);
+            UiKit.addEqualCell(ctx, row, tripsCard, 12, false);
             body.addView(row, UiKit.matchWrap(0));
         } else {
             body.addView(cal, UiKit.matchWrap(0));
@@ -871,14 +869,14 @@ public final class TravelScreen {
         if (list.isEmpty()) return null;
         LinearLayout c = ReportKit.card(ctx, 14);
         c.addView(ReportKit.title(ctx, "Weather"));
-        ViewGroup grid = UiKit.flowRow(ctx, 8, 8);
+        // PB-291: equal-size weather tiles (2 columns folded, 4 unfolded) instead of a ragged flow.
+        List<View> tiles = new ArrayList<>();
         for (JSONObject w : list) {
             LinearLayout b = vbox(ctx);
             Object uf = w.opt("unusual_flag");
             boolean odd = Boolean.TRUE.equals(uf) || (uf instanceof String && !((String) uf).isEmpty());
             b.setBackground(UiKit.roundRect(UiKit.CARD, odd ? TravelModel.RISK : UiKit.BORDER, UiKit.dp(ctx, 1), UiKit.dp(ctx, 12)));
             b.setPadding(UiKit.dp(ctx, 10), UiKit.dp(ctx, 8), UiKit.dp(ctx, 10), UiKit.dp(ctx, 8));
-            b.setMinimumWidth(UiKit.dp(ctx, 140));
             b.addView(UiKit.muted(ctx, TravelModel.opt(w, "city") + " · " + day(TravelModel.opt(w, "date"), false)));
             String hi = w.has("high_f") && !w.isNull("high_f") ? Math.round(w.optDouble("high_f")) + "°" : "—";
             String lo = w.has("low_f") && !w.isNull("low_f") ? Math.round(w.optDouble("low_f")) + "°F" : "—";
@@ -890,10 +888,10 @@ public final class TravelScreen {
             if (uf instanceof String && !((String) uf).isEmpty()) b.addView(badge(ctx, (String) uf, true));
             else if (Boolean.TRUE.equals(uf)) b.addView(badge(ctx, "Unusual", true));
             if (!TravelModel.opt(w, "source").isEmpty()) b.addView(UiKit.muted(ctx, TravelModel.opt(w, "source")));
-            grid.addView(b);
+            tiles.add(b);
         }
         gap(ctx, c, 8);
-        c.addView(grid);
+        c.addView(UiKit.equalGrid(ctx, tiles, FoldGrid.tileCols(tiles.size(), UiKit.isWide(ctx)), 8), UiKit.matchWrap(0));
         return c;
     }
 

@@ -310,7 +310,7 @@ public final class ReportRenderers {
         final List<JSONObject> all = ReportDesign.objs(x.optJSONArray("items"));
         ReportKit.LaneState ls = ReportKit.state("returns", row);
 
-        ReportKit.add(ctx, root, ReportKit.kpiGrid(ctx, ReportDesign.returnsKpis(all), wide ? 5 : 2));
+        ReportKit.add(ctx, root, ReportKit.kpiGrid(ctx, ReportDesign.returnsKpis(all), wide));
 
         LinearLayout sec = ReportKit.section(ctx, "RETURN TRACK", "Returns", ReportKit.items(all.size(), "item"));
         LinearLayout bar = ReportKit.hbox(ctx);
@@ -587,7 +587,7 @@ public final class ReportRenderers {
         Object srcRaw = h != null && h.has("sources_checked") ? h.opt("sources_checked") : x.opt("sources_checked");
         List<HealthSources.Source> sources = HealthSources.parse(srcRaw);
 
-        ReportKit.add(ctx, root, ReportKit.kpiGrid(ctx, ReportDesign.healthKpis(x), wide ? 4 : 2));
+        ReportKit.add(ctx, root, ReportKit.kpiGrid(ctx, ReportDesign.healthKpis(x), wide));
 
         // PB-278: "Life expectancy & how to extend it" directly below the KPI row.
         HealthModel.LifeExpectancy le = HealthModel.parseLifeExpectancy(x.opt("life_expectancy"));
@@ -610,10 +610,8 @@ public final class ReportRenderers {
             }
         }
         if (!chartCards.isEmpty()) {
-            LinearLayout grid = new LinearLayout(ctx);
-            grid.setOrientation(LinearLayout.VERTICAL);
-            addKpiGrid(ctx, grid, chartCards, wide ? 2 : 1, 12);
-            ReportKit.add(ctx, root, grid);
+            // PB-291: charts pair 2-up (equal width + height) unfolded, stack folded.
+            ReportKit.add(ctx, root, ReportKit.cardRow(ctx, chartCards, wide));
         }
 
         // Tables as clean section cards (PB-278: empty ones collapse into one line)
@@ -1084,7 +1082,7 @@ public final class ReportRenderers {
             vk.add(new ReportDesign.Kpi("Amount requested", Models.fmtUsd(v.activeRequested), "Sum of amount claimed", "navy", "req"));
             vk.add(new ReportDesign.Kpi("Active items", ReportDesign.count(v.active.size()), "Open / unpaid", "amb", "n"));
         }
-        View vs = ReportKit.kpiGrid(ctx, vk, wide ? vk.size() : 2);
+        View vs = ReportKit.kpiGrid(ctx, vk, wide);
         vs.setContentDescription(archivedSide ? "Archived view snapshot" : "Active view snapshot");
         vs.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         ReportKit.add(ctx, root, vs);
@@ -1818,19 +1816,11 @@ public final class ReportRenderers {
 
     private static void pairOrStack(Context ctx, LinearLayout root, View a, View b, boolean wide) {
         if (a == null && b == null) return;
-        if (wide && a != null && b != null) {
-            LinearLayout row = new LinearLayout(ctx);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setBaselineAligned(false);
-            row.addView(a, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            lp.leftMargin = UiKit.dp(ctx, 12);
-            row.addView(b, lp);
-            ReportKit.add(ctx, root, row);
-        } else {
-            ReportKit.add(ctx, root, a);
-            ReportKit.add(ctx, root, b);
-        }
+        // PB-291: equal width + equal height pair unfolded (FoldGrid.sectionCols), stacked folded.
+        List<View> pair = new ArrayList<>();
+        if (a != null) pair.add(a);
+        if (b != null) pair.add(b);
+        ReportKit.add(ctx, root, ReportKit.cardRow(ctx, pair, wide));
     }
 
     private static ReportKit.TableOpts usageOpts(final Context ctx, final List<JSONObject> rows, String name) {

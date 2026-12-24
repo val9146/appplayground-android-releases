@@ -82,6 +82,15 @@ public class MainActivity extends Activity {
     private final OffersScreen.State offersState = new OffersScreen.State();
     /** PB-281 v2.6.0: Travel Reports view / calendar month / selected day. */
     private final TravelScreen.State travelState = new TravelScreen.State();
+    // PB-291 v2.6.3: universal "Comment / Request Bot Update" card (reused while the same report shows).
+    private CommentCard commentCard;
+    private final CommentCard.Host commentHost = new CommentCard.Host() {
+        @Override public ApiClient api() { return api; }
+        @Override public java.util.concurrent.ExecutorService bg() { return bg; }
+        @Override public Handler ui() { return ui; }
+        @Override public void onSessionExpired() { forceSignOutLocal(); }
+        @Override public boolean isForeground() { return isForeground && signedIn; }
+    };
     /** PB-286 v2.6.1: United Pay & Flights ledger UI state (search, filters, toggles). */
     private final UnitedScreen.State unitedState = new UnitedScreen.State();
     private String pendingDeepLink = null;
@@ -482,6 +491,7 @@ public class MainActivity extends Activity {
     }
 
     private void forceSignOutLocal() {
+        if (commentCard != null) { commentCard.dispose(); commentCard = null; }
         store.clear();
         settingsInfo = null;
         signedIn = false;
@@ -1280,7 +1290,9 @@ public class MainActivity extends Activity {
             appCards.add(buildHomeAppCard(tile.label, sub, iconRes, tone, 0, () -> launchExternalApp(tile)));
         }
 
-        ReportRenderers.addKpiGrid(this, body, appCards, wide ? 2 : 1, 10);
+        // PB-291: equal-size app cards (2 equal columns unfolded, stacked folded).
+        LinearLayout appGrid = UiKit.equalGrid(this, appCards, FoldGrid.sectionCols(appCards.size(), wide), 10);
+        body.addView(appGrid, UiKit.matchWrap(UiKit.dp(this, 10)));
 
         // Quick unread lanes strip (when any lane has unread reports)
         if (unreadTotal > 0 && lanesState != null) {
@@ -1406,6 +1418,7 @@ public class MainActivity extends Activity {
             for (int r = 0; r < rows; r++) {
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setBaselineAligned(false); // PB-291: tiles never shift to a text baseline
                 row.setMinimumHeight(UiKit.dp(this, 112));
                 for (int c = 0; c < cols; c++) {
                     int idx = r * cols + c;
@@ -1440,6 +1453,7 @@ public class MainActivity extends Activity {
             for (int i = 0; i < lanes.size(); i += 2) {
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setBaselineAligned(false); // PB-291
                 for (int c = 0; c < 2; c++) {
                     LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                             0, UiKit.dp(this, 128), 1f);
@@ -1784,7 +1798,16 @@ public class MainActivity extends Activity {
                     : (lanesState != null ? lanesState.today : "");
             View cardsHeader = ReportKit.header(this, laneId, rows, selectedRow, ReportKit.state(laneId, selectedRow),
                     Models.newestOfType(rows, selectedRow.reportType), r -> openLaneRow(laneId, r));
-            View cardsView = OffersScreen.build(this, selectedRow, cardsToday, wide, offersState, cardsHeader);
+            // PB-291: the comment card is the last ListView footer of the offers screen.
+            View cardsFooter = null;
+            if (prepareCommentCard(laneId, selectedRow)) {
+                LinearLayout holder = new LinearLayout(this);
+                holder.setOrientation(LinearLayout.VERTICAL);
+                holder.setPadding(0, UiKit.dp(this, 16), 0, 0);
+                commentCard.attachTo(holder, UiKit.matchWrap(0));
+                cardsFooter = holder;
+            }
+            View cardsView = OffersScreen.build(this, selectedRow, cardsToday, wide, offersState, cardsHeader, cardsFooter);
             cardsView.setPadding(pad, UiKit.dp(this, 10), pad, 0);
             page.addView(cardsView, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -1942,6 +1965,9 @@ public class MainActivity extends Activity {
                 break;
         }
 
+        // PB-291: universal comment card at the bottom of every report (stock + United ledger too).
+        addCommentCard(body, laneId, selectedRow);
+
         sv.addView(body);
         page.addView(sv, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -1951,6 +1977,21 @@ public class MainActivity extends Activity {
             pendingDetailScrollY = -1;
             sv.post(() -> sv.scrollTo(0, y));
         }
+    }
+
+    /** PB-291: keeps one comment card per shown report; a different report gets a new card. */
+    private boolean prepareCommentCard(String laneId, Models.ReportRow row) {
+        if (row == null || laneId == null) return false;
+        if (commentCard != null && commentCard.isFor(laneId, row)) return true;
+        if (commentCard != null) commentCard.dispose();
+        commentCard = CommentCard.create(this, commentHost, laneId, row);
+        return commentCard != null;
+    }
+
+    /** PB-291: appends the "Comment / Request Bot Update" card (same view while the report is unchanged). */
+    private void addCommentCard(LinearLayout parent, String laneId, Models.ReportRow row) {
+        if (!prepareCommentCard(laneId, row)) return;
+        commentCard.attachTo(parent, UiKit.matchWrap(UiKit.dp(this, 16)));
     }
 
     /** PB-289: open another report of the lane from the header archive / notice. */
@@ -2975,6 +3016,11 @@ public class MainActivity extends Activity {
             }
             @Override public void onAttachment(TravelModel.Attachment a) { downloadTravelAttachment(a); }
         });
+        // PB-291: an opened trip brief takes comments on that brief (date + trip id); the
+        // overview and the briefs archive list attach them to the overview report.
+        Models.ReportRow cmtRow = selectedRow != null && TravelModel.isBrief(selectedRow) ? selectedRow
+                : TravelModel.latestOverview(rows);
+        addCommentCard(body, "travel", cmtRow != null ? cmtRow : selectedRow);
         sv.addView(body);
         page.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         mountScreen(page);

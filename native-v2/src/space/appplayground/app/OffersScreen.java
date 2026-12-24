@@ -187,6 +187,12 @@ public final class OffersScreen {
     /** PB-289: laneHeader (United-style header strip + archive) is the first list header. */
     public static View build(final Context ctx, final Models.ReportRow row, String today, final boolean wide, final State st,
                              View laneHeader) {
+        return build(ctx, row, today, wide, st, laneHeader, null);
+    }
+
+    /** PB-291: footer (the universal "Comment / Request Bot Update" card) is the last list footer. */
+    public static View build(final Context ctx, final Models.ReportRow row, String today, final boolean wide, final State st,
+                             View laneHeader, View footer) {
         st.follow(row != null ? row.key : null);
         final JSONObject x = row != null && row.data != null ? row.data : new JSONObject();
         final boolean v2 = row != null && Offers.isV2(row.reportType);
@@ -254,6 +260,11 @@ public final class OffersScreen {
         final Runnable[] refresh = new Runnable[1];
         adapter.onToggleAll = () -> { st.allOpen = !st.allOpen; refresh[0].run(); };
         adapter.onReset = () -> { f.reset(); search.setText(""); refresh[0].run(); };
+        if (footer != null) {
+            // Typing in the footer card must not lose focus to the list.
+            lv.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+            lv.addFooterView(footer, null, false);
+        }
         lv.setAdapter(adapter);
         container.addView(lv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 

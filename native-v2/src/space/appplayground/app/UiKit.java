@@ -411,4 +411,52 @@ public final class UiKit {
         lp.leftMargin = dp(ctx, gapDp);
         row.addView(v, lp);
     }
+
+    // ---- PB-291 v2.6.3: equal-size grids (non-stock lanes) -----------------------------
+    // addGridCell / addGridSpacer above stay exactly as in v2.6.2: Stock and the United
+    // ledger use them. The equal-size helpers below give every cell in a row the same
+    // width (0dp, weight 1) AND the same height (MATCH_PARENT inside a wrap_content row,
+    // which LinearLayout stretches to the tallest cell).
+
+    /** Equal width + equal height cell. */
+    public static void addEqualCell(Context ctx, LinearLayout row, View child, int gapDp, boolean first) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        if (!first) lp.leftMargin = dp(ctx, gapDp);
+        row.addView(child, lp);
+    }
+
+    /** Invisible spacer that keeps leftover boxes in a partial last row the same width. */
+    public static void addEqualSpacer(Context ctx, LinearLayout row, int gapDp, boolean first) {
+        View v = new View(ctx);
+        v.setVisibility(View.INVISIBLE);
+        v.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, 1, 1f);
+        if (!first) lp.leftMargin = dp(ctx, gapDp);
+        row.addView(v, lp);
+    }
+
+    /**
+     * Equal-size grid: cols columns, every box the same width and every box in a row
+     * the same height. Rows are separated by gapDp.
+     */
+    public static LinearLayout equalGrid(Context ctx, java.util.List<? extends View> items, int cols, int gapDp) {
+        LinearLayout grid = new LinearLayout(ctx);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        int c = Math.max(1, cols);
+        for (int i = 0; i < items.size(); i += c) {
+            LinearLayout row = gridRow(ctx, gapDp);
+            for (int j = 0; j < c; j++) {
+                if (i + j < items.size()) addEqualCell(ctx, row, items.get(i + j), gapDp, j == 0);
+                else addEqualSpacer(ctx, row, gapDp, j == 0);
+            }
+            grid.addView(row, matchWrap(i == 0 ? 0 : dp(ctx, gapDp)));
+        }
+        return grid;
+    }
+
+    /** MainActivity.isWide() for code that only has a Context (same 600dp threshold). */
+    public static boolean isWide(Context ctx) {
+        return FoldGrid.isWide(ctx.getResources().getConfiguration().screenWidthDp);
+    }
 }
