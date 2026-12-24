@@ -636,7 +636,7 @@ public class ParserTest {
             ok("settle.swipe.directionLock", sw.contains("Math.abs(dx) > Math.abs(dy) * 1.2f") && sw.contains("requestDisallowInterceptTouchEvent(true)"));
             ok("settle.swipe.snapBack", sw.contains("translationX(0)"));
             ok("settle.swipe.colors", sw.contains("ARCHIVE_COLOR") && sw.contains("RESTORE_COLOR") && sw.contains("DELETE_COLOR"));
-            ok("settle.version", mf.contains("android:versionCode=\"13\"") && mf.contains("android:versionName=\"2.6.3\""));
+            ok("settle.version", mf.contains("android:versionCode=\"14\"") && mf.contains("android:versionName=\"2.6.4\""));
             ok("settle.noWebView", !sw.contains("android.webkit") && !rr.contains("android.webkit"));
         }
 

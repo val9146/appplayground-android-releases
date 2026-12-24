@@ -1,13 +1,19 @@
 package space.appplayground.app;
 
 import android.content.Context;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.text.Editable;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.text.style.ReplacementSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -48,6 +54,9 @@ public final class OffersScreen {
             ORANGE_BG = 0xFFFFFBEB, ORANGE_FG = 0xFFB45309, GREEN_BG = 0xFFECFDF5, GREEN_FG = 0xFF047857,
             BLUE_BG = 0xFFF0F9FF, BLUE_FG = 0xFF0369A1, SLATE = 0xFF475569, SLATE_MUTED = 0xFF64748B,
             INK = 0xFF0F172A, BLUE = 0xFF005DAA, BG2 = 0xFFF1F5F9;
+    // PB-292: "Shopped before" chip / pill (web .ofchip.ofshop, .ofshopped; --ul-em #059669).
+    static final int SHOP_FG = 0xFF047857, SHOP_BG = 0xFFECFDF5, SHOP_LINE = 0xFFA7F3D0, SHOP_ON = 0xFF059669;
+    static final String SHOPPED_LABEL = "Shopped before";
 
     /** Owner UI state kept by MainActivity across re-renders (refresh, rotation of fold). */
     public static final class State {
@@ -198,7 +207,7 @@ public final class OffersScreen {
         final boolean v2 = row != null && Offers.isV2(row.reportType);
         final List<Offers.Item> items = Offers.items(x, v2 ? Offers.V2 : Offers.LEGACY);
         final long ref = Offers.refDay(v2 ? x : null, today);
-        final Offers.Facets facets = Offers.facets(items);
+        final Offers.Facets facets = Offers.facets(items, x);
         final Offers.Filter f = st.f;
 
         LinearLayout container = new LinearLayout(ctx);
@@ -217,6 +226,24 @@ public final class OffersScreen {
         search.setText(f.q);
         top.addView(search, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         bar.addView(top);
+
+        // PB-292: "Shopped before (N)" toggle, always one tap away in the fixed bar (hidden without history).
+        // Folded (narrow): its own row under the search box; unfolded (wide): right of the search box
+        // (the search field takes the flexible width, so the count / Filters / Reset row is unchanged).
+        final Button shopBtn = facets.hasShopped ? chipButton(ctx, shopChipText(facets.shopped), false) : null;
+        if (shopBtn != null && wide) {
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            slp.leftMargin = UiKit.dp(ctx, 8);
+            top.addView(shopBtn, slp);
+        }
+        if (shopBtn != null && !wide) {
+            LinearLayout shopRow = new LinearLayout(ctx);
+            shopRow.setOrientation(LinearLayout.HORIZONTAL);
+            shopRow.setGravity(Gravity.CENTER_VERTICAL);
+            shopRow.setPadding(0, UiKit.dp(ctx, 8), 0, 0);
+            shopRow.addView(shopBtn);
+            bar.addView(shopRow);
+        }
 
         LinearLayout row2 = new LinearLayout(ctx);
         row2.setOrientation(LinearLayout.HORIZONTAL);
@@ -276,6 +303,11 @@ public final class OffersScreen {
             int n = activeFilterCount(f);
             filtersBtn.setText((st.filtersOpen ? "Filters ▴" : "Filters ▾") + (n > 0 ? " (" + n + ")" : ""));
             styleChip(ctx, filtersBtn, n > 0);
+            if (shopBtn != null) {
+                styleShopChip(ctx, shopBtn, f.shopped);
+                shopBtn.setContentDescription(shopChipText(facets.shopped) + ", only vendors you shopped at previously, "
+                        + (f.shopped ? "on" : "off"));
+            }
             adapter.notifyDataSetChanged();
         };
         final Runnable[] buildPanel = new Runnable[1];
@@ -324,6 +356,7 @@ public final class OffersScreen {
                 panel.addView(cb, UiKit.matchWrap(UiKit.dp(ctx, 4)));
             }
         };
+        if (shopBtn != null) shopBtn.setOnClickListener(v -> { f.shopped = !f.shopped; refresh[0].run(); });
         filtersBtn.setOnClickListener(v -> { st.filtersOpen = !st.filtersOpen; buildPanel[0].run(); refresh[0].run(); });
         reset.setOnClickListener(v -> {
             f.reset();
@@ -426,7 +459,7 @@ public final class OffersScreen {
             while (it.hasNext()) {
                 String k = it.next();
                 Object v = x.opt(k);
-                if ((v2 ? Offers.V2_TOP.contains(k) : "offers".equals(k)) || v == null || v == JSONObject.NULL || "".equals(v)) continue;
+                if ((v2 ? Offers.V2_TOP.contains(k) : "offers".equals(k) || "shopped_merchants".equals(k)) || v == null || v == JSONObject.NULL || "".equals(v)) continue;
                 keys.add(k);
             }
             if (!keys.isEmpty()) {
@@ -503,6 +536,76 @@ public final class OffersScreen {
         b.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         b.setStateListAnimator(null);
         b.setBackground(UiKit.roundRect(on ? BLUE : Color.WHITE, on ? BLUE : 0xFFCBD5E1, UiKit.dp(ctx, 1), UiKit.dp(ctx, 16)));
+    }
+
+    static String shopChipText(int n) { return SHOPPED_LABEL + " (" + fmt(n) + ")"; }
+
+    /** PB-292: same size/shape as the other chips; green Day/Light accent (web .ofchip.ofshop). */
+    static void styleShopChip(Context ctx, Button b, boolean on) {
+        b.setTextColor(on ? Color.WHITE : SHOP_FG);
+        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        b.setStateListAnimator(null);
+        b.setBackground(UiKit.roundRect(on ? SHOP_ON : Color.WHITE, on ? SHOP_ON : SHOP_LINE, UiKit.dp(ctx, 1), UiKit.dp(ctx, 16)));
+    }
+
+    /** Merchant name plus a subtle "Shopped before" pill when the row matches (web .ofshopped). */
+    static CharSequence merchantText(Context ctx, Offers.Item it, String more) {
+        SpannableStringBuilder sb = new SpannableStringBuilder(it.merchant.isEmpty() ? "—" : it.merchant);
+        if (it.shopped) {
+            sb.append(' ');
+            int a = sb.length();
+            sb.append(SHOPPED_LABEL);
+            sb.setSpan(new PillSpan(ctx), a, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        if (more != null && !more.isEmpty()) sb.append('\n').append(more);
+        return sb;
+    }
+
+    /** Rounded green pill drawn in-line (never breaks inside; the line can wrap before it). */
+    static final class PillSpan extends ReplacementSpan {
+        final float textPx, padH, padV, gap, stroke;
+
+        PillSpan(Context ctx) {
+            textPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 10.5f, ctx.getResources().getDisplayMetrics());
+            padH = UiKit.dp(ctx, 7);
+            padV = UiKit.dp(ctx, 1.5f);
+            gap = UiKit.dp(ctx, 2);
+            stroke = UiKit.dp(ctx, 1);
+        }
+
+        private Paint pillPaint(Paint base) {
+            Paint p = new Paint(base);
+            p.setTextSize(textPx);
+            p.setTypeface(Typeface.DEFAULT_BOLD);
+            p.setFakeBoldText(false);
+            return p;
+        }
+
+        @Override
+        public int getSize(Paint paint, CharSequence text, int start, int end, Paint.FontMetricsInt fm) {
+            return Math.round(gap + padH * 2 + pillPaint(paint).measureText(text, start, end) + stroke);
+        }
+
+        @Override
+        public void draw(Canvas c, CharSequence text, int start, int end, float x, int top, int y, int bottom, Paint paint) {
+            Paint p = pillPaint(paint);
+            float w = p.measureText(text, start, end);
+            Paint.FontMetrics fm = p.getFontMetrics();
+            float h = (fm.descent - fm.ascent) + padV * 2;
+            float cy = y + (paint.descent() + paint.ascent()) / 2f;
+            RectF r = new RectF(x + gap, cy - h / 2f, x + gap + w + padH * 2, cy + h / 2f);
+            float rad = h / 2f;
+            Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
+            bg.setStyle(Paint.Style.FILL);
+            bg.setColor(SHOP_BG);
+            c.drawRoundRect(r, rad, rad, bg);
+            bg.setStyle(Paint.Style.STROKE);
+            bg.setStrokeWidth(stroke);
+            bg.setColor(SHOP_LINE);
+            c.drawRoundRect(r, rad, rad, bg);
+            p.setColor(SHOP_FG);
+            c.drawText(text, start, end, r.left + padH, cy - (fm.ascent + fm.descent) / 2f, p);
+        }
     }
 
     private static TextView groupLabel(Context ctx, String text) {
@@ -778,8 +881,10 @@ public final class OffersScreen {
                     if ("cards".equals(k)) v = it.cards.replaceAll("\\s*;\\s*", "\n");
                     else if ("expires".equals(k)) v = expText(it);
                     else v = it.field(k);
-                    if ("merchant".equals(k) && !it.more.isEmpty()) v = v + "\n" + moreText(it);
-                    t.setText(v.isEmpty() ? "—" : v);
+                    if ("merchant".equals(k)) {
+                        // PB-292: "Shopped before" pill next to the merchant name.
+                        t.setText(merchantText(ctx, it, it.more.isEmpty() ? null : moreText(it)));
+                    } else t.setText(v.isEmpty() ? "—" : v);
                     boolean q = ("already_pays".equals(k) || "prior_shopping".equals(k) || "quicken_note".equals(k)) && Offers.quickenYes(v);
                     if (i > 0) {
                         t.setTextColor(q ? GREEN_FG : INK);
@@ -788,7 +893,7 @@ public final class OffersScreen {
                 }
             } else {
                 h.box.setBackground(UiKit.roundRect(e.alt ? CREAM : Color.WHITE, LINE, UiKit.dp(ctx, 1), UiKit.dp(ctx, 10)));
-                h.merchant.setText(it.merchant.isEmpty() ? "—" : it.merchant);
+                h.merchant.setText(merchantText(ctx, it, null));
                 h.offer.setText(it.offer.isEmpty() ? "—" : it.offer);
                 h.offer.setVisibility(it.offer.isEmpty() ? View.GONE : View.VISIBLE);
                 setLabeled(h.cards, "CARD(S)", it.cards.replaceAll("\\s*;\\s*", "\n"));

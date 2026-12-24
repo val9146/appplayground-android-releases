@@ -7,8 +7,8 @@ param(
     [string]$Sdk = "$env:LOCALAPPDATA\Android\Sdk",
     [string]$BuildTools = "36.0.0",
     [string]$Platform = "android-36",
-    [int]$VersionCode = 13,
-    [string]$VersionName = "2.6.3",
+    [int]$VersionCode = 14,
+    [string]$VersionName = "2.6.4",
     [int]$MinSdk = 26,
     [int]$TargetSdk = 35,
     [string]$Keystore = "",
@@ -97,7 +97,7 @@ try {
         $S = Join-Path $P 'src\space\appplayground\app'
         Invoke-Tool 'javac' @('-encoding', 'UTF-8', '-nowarn', '-cp', "$T\json.jar", '-d', $TO,
             "$S\Models.java", "$S\DisplayText.java", "$S\HealthSources.java", "$S\HealthModel.java", "$S\Offers.java", "$S\UpdateChecker.java", "$S\ReportWatch.java", "$S\SessionPolicy.java", "$S\BiometricPolicy.java", "$S\TravelModel.java", "$S\UnitedModel.java", "$S\ReportDesign.java", "$S\Comments.java", "$S\FoldGrid.java",
-            "$T\ParserTest.java", "$T\NotifySessionTest.java", "$T\BiometricTest.java", "$T\TravelTest.java", "$T\UnitedTest.java", "$T\ReportDesignTest.java", "$T\CommentsTest.java")
+            "$T\ParserTest.java", "$T\NotifySessionTest.java", "$T\BiometricTest.java", "$T\TravelTest.java", "$T\UnitedTest.java", "$T\ReportDesignTest.java", "$T\CommentsTest.java", "$T\ShoppedTest.java")
         Invoke-Tool 'java' @('-cp', "$TO;$T\json.jar", 'space.appplayground.app.ParserTest')
         Invoke-Tool 'java' @('-cp', "$TO;$T\json.jar", 'space.appplayground.app.NotifySessionTest')
         Invoke-Tool 'java' @('-cp', "$TO;$T\json.jar", 'space.appplayground.app.BiometricTest')
@@ -105,6 +105,7 @@ try {
         Invoke-Tool 'java' @('-cp', "$TO;$T\json.jar", 'space.appplayground.app.UnitedTest')
         Invoke-Tool 'java' @('-cp', "$TO;$T\json.jar", 'space.appplayground.app.ReportDesignTest')
         Invoke-Tool 'java' @('-cp', "$TO;$T\json.jar", 'space.appplayground.app.CommentsTest')
+        Invoke-Tool 'java' @('-cp', "$TO;$T\json.jar", 'space.appplayground.app.ShoppedTest')
     }
 } finally {
     Pop-Location

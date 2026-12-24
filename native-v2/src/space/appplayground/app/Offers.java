@@ -23,7 +23,7 @@ import java.util.regex.Pattern;
  * web's offers-model.js exactly: offers_v2 "Rewards Offers Report" sections
  * (Pages/PDF layout) and legacy offers[] become flat rows that can be searched
  * (every word must match) and filtered (section, issuer, card, expiry window,
- * Quicken match, category, status) and sorted.
+ * Quicken match, category, status, PB-292 shopped before) and sorted.
  */
 public final class Offers {
     private Offers() {}
@@ -57,9 +57,12 @@ public final class Offers {
 
     public static final List<String> V2_TOP = Arrays.asList("title", "as_of", "subtitle", "pull_note",
             "generated_note", "warning_note", "summary", "utilities_offers", "where_you_shop", "expiring_soon",
-            "all_offers", "utilities_note", "where_you_shop_note", "redemptions_note", "source_footer");
+            "all_offers", "utilities_note", "where_you_shop_note", "redemptions_note", "source_footer",
+            // PB-292: vendors shopped at previously (drives the "Shopped before" chip; never in "More").
+            "shopped_merchants");
     public static final List<String> ROW_KNOWN = Arrays.asList("merchant", "cashback_offer", "cards", "expires",
-            "already_pays", "prior_shopping", "activation", "amount", "category", "status", "quicken_note");
+            "already_pays", "prior_shopping", "activation", "amount", "category", "status", "quicken_note",
+            "shopped_before");
     private static final String[][] LEGACY_MAP = {
             {"merchant", "merchant"}, {"description", "cashback_offer"}, {"card", "cards"},
             {"expiry", "expires"}, {"amount", "amount"}, {"category", "category"}, {"status", "status"}};
@@ -227,6 +230,8 @@ public final class Offers {
         public final List<String> issuers = new ArrayList<>();
         public Long exp;
         public boolean noExpiry, hasQuicken, quickenYes;
+        /** PB-292: row.shopped_before == true, or the merchant matches the report's shopped_merchants. */
+        public boolean shopped;
         public Double value;
         public String hay;
 
@@ -248,7 +253,7 @@ public final class Offers {
         }
     }
 
-    private static Item rowOf(JSONObject src, String sec, int order, boolean legacy) {
+    private static Item rowOf(JSONObject src, String sec, int order, boolean legacy, ShoppedMatcher match) {
         JSONObject r = new JSONObject();
         Iterator<String> it = src.keys();
         while (it.hasNext()) {
@@ -307,6 +312,8 @@ public final class Offers {
                 .append(i.amount);
         for (String v : q) h.append(sep).append(v);
         h.append(sep).append(i.activation);
+        i.shopped = isShoppedBefore(r, match);
+        h.append(sep).append(i.shopped ? "shopped before" : "");
         for (Object v : i.more.values()) h.append(sep).append(v instanceof String ? (String) v : String.valueOf(v));
         i.hay = h.toString().toLowerCase(Locale.ROOT);
         return i;
@@ -317,13 +324,14 @@ public final class Offers {
         List<Item> out = new ArrayList<>();
         if (data == null) return out;
         int order = 0;
+        ShoppedMatcher match = new ShoppedMatcher(data.optJSONArray("shopped_merchants"));
         if (isV2(type)) {
             for (Section s : SECTIONS) {
                 JSONArray a = data.optJSONArray(s.key);
                 if (a == null) continue;
                 for (int i = 0; i < a.length(); i++) {
                     JSONObject o = a.optJSONObject(i);
-                    if (o != null) out.add(rowOf(o, s.id, order++, false));
+                    if (o != null) out.add(rowOf(o, s.id, order++, false, match));
                 }
             }
         } else {
@@ -331,7 +339,7 @@ public final class Offers {
             if (a != null)
                 for (int i = 0; i < a.length(); i++) {
                     JSONObject o = a.optJSONObject(i);
-                    if (o != null) out.add(rowOf(o, "legacy", order++, true));
+                    if (o != null) out.add(rowOf(o, "legacy", order++, true, match));
                 }
         }
         return out;
@@ -356,15 +364,18 @@ public final class Offers {
     public static final class Filter {
         public String q = "", sec = "", issuer = "", card = "", exp = "", sort = "", category = "", status = "";
         public boolean quicken = false;
+        /** PB-292: only rows the owner shopped at previously. */
+        public boolean shopped = false;
 
         public boolean active() {
             return !q.isEmpty() || !sec.isEmpty() || !issuer.isEmpty() || !card.isEmpty() || !exp.isEmpty()
-                    || !sort.isEmpty() || !category.isEmpty() || !status.isEmpty() || quicken;
+                    || !sort.isEmpty() || !category.isEmpty() || !status.isEmpty() || quicken || shopped;
         }
 
         public void reset() {
             q = sec = issuer = card = exp = sort = category = status = "";
             quicken = false;
+            shopped = false;
         }
     }
 
@@ -393,6 +404,7 @@ public final class Offers {
                 }
             }
             if (f.quicken && !it.quickenYes) continue;
+            if (f.shopped && !it.shopped) continue;
             if (!f.category.isEmpty() && !f.category.equals(it.category)) continue;
             if (!f.status.isEmpty() && !f.status.equals(it.status)) continue;
             boolean all = true;
@@ -433,13 +445,22 @@ public final class Offers {
         public final List<String> sections = new ArrayList<>();
         public final List<String> issuers = new ArrayList<>();
         public boolean other, quicken, noExpiry;
+        /** PB-292: shopped-before rows across all sections (before filters); chip shown when hasShopped. */
+        public int shopped;
+        public boolean hasShopped;
         public final List<String> cards = new ArrayList<>();
         public final List<String> categories = new ArrayList<>();
         public final List<String> statuses = new ArrayList<>();
     }
 
     public static Facets facets(List<Item> items) {
+        return facets(items, null);
+    }
+
+    /** PB-292: as facets(items) plus hasShopped = hasShoppedHistory(data) || any row shopped. */
+    public static Facets facets(List<Item> items, JSONObject data) {
         Facets f = new Facets();
+        f.hasShopped = hasShoppedHistory(data);
         Set<String> secs = new LinkedHashSet<>(), iss = new LinkedHashSet<>();
         TreeSet<String> cards = new TreeSet<>(String.CASE_INSENSITIVE_ORDER),
                 cats = new TreeSet<>(String.CASE_INSENSITIVE_ORDER), sts = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
@@ -454,6 +475,7 @@ public final class Offers {
             if (!i.status.isEmpty()) sts.add(i.status);
             if (i.hasQuicken) f.quicken = true;
             if (i.noExpiry) f.noExpiry = true;
+            if (i.shopped) { f.shopped++; f.hasShopped = true; }
         }
         for (Section s : SECTIONS) if (secs.contains(s.id)) f.sections.add(s.id);
         for (String i : MAIN_ISSUERS) if (iss.contains(i)) f.issuers.add(i);
@@ -497,6 +519,236 @@ public final class Offers {
     /** Count badge text. */
     public static String showing(int shown, int total) {
         return "Showing " + String.format(Locale.US, "%,d", shown) + " of " + String.format(Locale.US, "%,d", total);
+    }
+
+    // ---- PB-292: "Shopped before" merchant matching ---------------------------------
+    // Mirrors offers-model.js (normalizeMerchant, merchantVariants, merchantsMatch,
+    // shoppedMatcher, isShoppedBefore, hasShoppedHistory); keep the rules identical.
+    // Regexes avoid \s, \b and \p{..} so the JVM and Android's ICU engine behave
+    // exactly like the JS (u-flag) version: whitespace is the JS \s set, word
+    // boundaries are ASCII [A-Za-z0-9_], and letters/numbers are tested per code
+    // point with Character categories (JS \p{L} / \p{N}).
+
+    /** JS \s (ECMAScript WhiteSpace + LineTerminator). */
+    private static final String WS = "[\\t\\n\\u000B\\f\\r \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]";
+    private static final String NOT_WORD_BEFORE = "(?<![A-Za-z0-9_])", NOT_WORD_AFTER = "(?![A-Za-z0-9_])";
+    /** Leading card-processor prefixes on statement descriptors. */
+    private static final Pattern PROC_PREFIX = Pattern.compile("^(?:tst" + WS + "*\\*|sq" + WS + "*\\*|sp" + WS + "+|py" + WS
+            + "*\\*|paypal" + WS + "*\\*|aplpay" + WS + "*|gglpay" + WS + "*|ctlp" + WS + "*\\*)" + WS + "*");
+    private static final Pattern APOS = Pattern.compile("['\\u2018\\u2019\\u02BC`]");
+    private static final Pattern WWW = Pattern.compile(NOT_WORD_BEFORE + "www\\.");
+    private static final Pattern TLD = Pattern.compile("\\.(?:com|net|org|co)" + NOT_WORD_AFTER);
+    /** JS /^(.+?)\s+[-–—|]\s+/ ('.' = anything but a JS line terminator). */
+    private static final Pattern DESCRIPTOR = Pattern.compile("^([^\\n\\r\\u2028\\u2029]+?)" + WS + "+[-\\u2013\\u2014|]" + WS + "+");
+    private static final Set<String> CO_SUFFIX = new java.util.HashSet<>(Arrays.asList("inc", "llc", "corp", "corporation", "ltd", "co"));
+
+    /** Single words too generic to match as a word-prefix (exact still matches). Same list as the web. */
+    public static final Set<String> SHOPPED_STOP = Collections.unmodifiableSet(new java.util.HashSet<>(Arrays.asList((
+            "american united coffee fresh grand north family avant eleven lucky lotus pilot tommy gift card "
+                    + "accessories nails worldwide broadway coach target liberty express premier national central metro "
+                    + "city park royal golden super best first new old great big little green blue red black white silver "
+                    + "star sun happy prime plus smart quick easy modern urban classic original market kitchen pizza burger "
+                    + "sushi taco grill cafe bakery diner bistro lounge hotel inn spa salon fitness pharmacy gas shell mobile "
+                    + "direct online shop store club group global international america texas chicago austin denver york "
+                    + "jersey microsoft disney delta madison").split(" "))));
+
+    /** Known aliases plain normalization misses (exact normalized, both ways). */
+    private static final String[][] SHOPPED_ALIASES = {
+            {"pandora jewelry", "pandora"}, {"fedex office", "fedex"}, {"marshall", "marshalls"},
+            {"sixt rent a car", "sixt"}, {"sixt car subscription", "sixt"},
+            {"turbotax", "intuit"}, {"turbotax", "intuit turbotax"}};
+    private static final Map<String, Set<String>> SHOPPED_ALIAS = new java.util.HashMap<>();
+    static {
+        for (String[] p : SHOPPED_ALIASES)
+            for (String[] xy : new String[][]{{p[0], p[1]}, {p[1], p[0]}}) {
+                String k = normalizeMerchant(xy[0]);
+                Set<String> set = SHOPPED_ALIAS.get(k);
+                if (set == null) SHOPPED_ALIAS.put(k, set = new LinkedHashSet<>());
+                set.add(normalizeMerchant(xy[1]));
+            }
+    }
+
+    private static boolean isJsWs(char c) {
+        return c == '\t' || c == '\n' || c == '\u000B' || c == '\f' || c == '\r' || c == ' ' || c == '\u00A0'
+                || c == '\u1680' || (c >= '\u2000' && c <= '\u200A') || c == '\u2028' || c == '\u2029'
+                || c == '\u202F' || c == '\u205F' || c == '\u3000' || c == '\uFEFF';
+    }
+
+    /** JS String.prototype.trim(). */
+    static String jsTrim(String s) {
+        int a = 0, b = s.length();
+        while (a < b && isJsWs(s.charAt(a))) a++;
+        while (b > a && isJsWs(s.charAt(b - 1))) b--;
+        return s.substring(a, b);
+    }
+
+    /** JS \p{L} | \p{N} for one code point. */
+    private static boolean letterOrNumber(int cp) {
+        if (Character.isLetter(cp)) return true;
+        int t = Character.getType(cp);
+        return t == Character.DECIMAL_DIGIT_NUMBER || t == Character.LETTER_NUMBER || t == Character.OTHER_NUMBER;
+    }
+
+    /** Text of a merchant name for the matcher (JS str(): strings trimmed, numbers/booleans as text). */
+    private static String mstr(Object v) {
+        if (v instanceof String) return jsTrim((String) v);
+        return str(v);
+    }
+
+    /** "TST* Joe's Pizza, Inc." -> "joes pizza"; "APLPAY WWW.AMAZON.COM" -> "amazon"; "Ｃｈｅｗｙ" -> "chewy". */
+    public static String normalizeMerchant(Object name) {
+        String s = java.text.Normalizer.normalize(mstr(name), java.text.Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+        s = jsTrim(APOS.matcher(s).replaceAll("").replace("&", " and "));
+        for (int i = 0; i < 2; i++) {
+            Matcher m = PROC_PREFIX.matcher(s);
+            if (!m.find()) break;
+            s = s.substring(m.end());
+        }
+        s = WWW.matcher(s).replaceAll(" ");
+        s = TLD.matcher(s).replaceAll(" ");
+        // [^\p{L}\p{N}]+ -> " " (per code point, like the JS u-flag regex)
+        StringBuilder b = new StringBuilder(s.length());
+        boolean gap = false;
+        for (int i = 0; i < s.length(); ) {
+            int cp = s.codePointAt(i);
+            i += Character.charCount(cp);
+            if (letterOrNumber(cp)) {
+                if (gap && b.length() > 0) b.append(' ');
+                gap = false;
+                b.appendCodePoint(cp);
+            } else gap = true;
+        }
+        List<String> t = new ArrayList<>(Arrays.asList(b.toString().split(" ")));
+        t.removeIf(String::isEmpty);
+        while (t.size() > 1 && CO_SUFFIX.contains(t.get(t.size() - 1))) t.remove(t.size() - 1);
+        return String.join(" ", t);
+    }
+
+    /** Normalized variants of an offer merchant: the full name and the part before the first " - ", " – ", " — " or " | ". */
+    public static List<String> merchantVariants(Object name) {
+        String raw = mstr(name);
+        Set<String> out = new LinkedHashSet<>();
+        out.add(normalizeMerchant(raw));
+        Matcher m = DESCRIPTOR.matcher(raw);
+        if (m.find()) out.add(normalizeMerchant(m.group(1)));
+        out.remove("");
+        return new ArrayList<>(out);
+    }
+
+    private static String compact(String s) { return s.replace(" ", ""); }
+
+    /** True when a (shorter token list) is the leading words of b and is specific enough to count. */
+    private static boolean prefixOk(String[] a, String[] b) {
+        if (a.length >= b.length) return false;
+        for (int i = 0; i < a.length; i++) if (!a[i].equals(b[i])) return false;
+        if (compact(String.join(" ", a)).length() < 5) return false;
+        return !(a.length == 1 && SHOPPED_STOP.contains(a[0]));
+    }
+
+    private static boolean aliasHas(String o, String h) {
+        Set<String> a = SHOPPED_ALIAS.get(o);
+        return a != null && a.contains(h);
+    }
+
+    /** Pairwise rule (both sides already normalized). */
+    public static boolean merchantsMatch(String offerNorm, String historyNorm) {
+        String o = offerNorm == null ? "" : offerNorm, h = historyNorm == null ? "" : historyNorm;
+        if (o.isEmpty() || h.isEmpty()) return false;
+        if (o.equals(h) || aliasHas(o, h)) return true;
+        String oc = compact(o), hc = compact(h);
+        if (oc.length() <= 4 || hc.length() <= 4) return false;
+        if (oc.equals(hc)) return true;
+        String[] ot = o.split(" ", -1), ht = h.split(" ", -1);
+        return prefixOk(ht, ot) || prefixOk(ot, ht);
+    }
+
+    /** Matcher for one report's shopped_merchants list; indexed (exact / compact / first word) and memoized. */
+    public static final class ShoppedMatcher {
+        private final Set<String> exact = new LinkedHashSet<>();
+        private final Set<String> compacts = new java.util.HashSet<>();
+        private final Map<String, List<String[]>> byFirst = new java.util.HashMap<>();
+        private final Map<String, Boolean> memo = new java.util.HashMap<>();
+
+        public ShoppedMatcher(JSONArray list) {
+            this(toList(list));
+        }
+
+        public ShoppedMatcher(List<?> list) {
+            if (list != null)
+                for (Object v : list) {
+                    String n = normalizeMerchant(v);
+                    if (!n.isEmpty()) exact.add(n);
+                }
+            for (String h : exact) {
+                String c = compact(h);
+                if (c.length() >= 5) compacts.add(c);
+                String[] t = h.split(" ", -1);
+                List<String[]> l = byFirst.get(t[0]);
+                if (l == null) byFirst.put(t[0], l = new ArrayList<>());
+                l.add(t);
+            }
+        }
+
+        private static List<Object> toList(JSONArray a) {
+            List<Object> out = new ArrayList<>();
+            if (a != null) for (int i = 0; i < a.length(); i++) out.add(a.opt(i));
+            return out;
+        }
+
+        public boolean isEmpty() { return exact.isEmpty(); }
+
+        private boolean one(String o) {
+            if (exact.contains(o)) return true;
+            Set<String> al = SHOPPED_ALIAS.get(o);
+            if (al != null) for (String a : al) if (exact.contains(a)) return true;
+            String oc = compact(o);
+            if (oc.length() <= 4) return false;
+            if (compacts.contains(oc)) return true;
+            String[] ot = o.split(" ", -1);
+            List<String[]> cand = byFirst.get(ot[0]);
+            if (cand != null)
+                for (String[] ht : cand)
+                    if (compact(String.join(" ", ht)).length() > 4 && (prefixOk(ht, ot) || prefixOk(ot, ht))) return true;
+            return false;
+        }
+
+        public boolean matches(Object name) {
+            if (exact.isEmpty()) return false;
+            String k = mstr(name);
+            Boolean r = memo.get(k);
+            if (r == null) {
+                r = false;
+                for (String v : merchantVariants(k)) if (one(v)) { r = true; break; }
+                memo.put(k, r);
+            }
+            return r;
+        }
+    }
+
+    /** One row: explicit shopped_before == true (boolean), or a name match. */
+    public static boolean isShoppedBefore(JSONObject row, ShoppedMatcher match) {
+        if (row == null) return false;
+        if (Boolean.TRUE.equals(row.opt("shopped_before"))) return true;
+        return match != null && match.matches(row.opt("merchant"));
+    }
+
+    /** True when a report carries shopping history: a non-empty shopped_merchants list or any row with a boolean shopped_before. */
+    public static boolean hasShoppedHistory(JSONObject data) {
+        if (data == null) return false;
+        JSONArray sm = data.optJSONArray("shopped_merchants");
+        if (sm != null) for (int i = 0; i < sm.length(); i++) if (!mstr(sm.opt(i)).isEmpty()) return true;
+        List<String> keys = new ArrayList<>();
+        for (Section s : SECTIONS) keys.add(s.key);
+        keys.add("offers");
+        for (String k : keys) {
+            JSONArray a = data.optJSONArray(k);
+            if (a == null) continue;
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.optJSONObject(i);
+                if (o != null && o.opt("shopped_before") instanceof Boolean) return true;
+            }
+        }
+        return false;
     }
 
     // ---- PB-276 / lane defaults ----------------------------------------------------
