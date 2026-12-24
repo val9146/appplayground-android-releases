@@ -432,6 +432,42 @@ public final class ApiClient {
         return Comments.parseOne(r.body);
     }
 
+    // ---- PB-297 fix1 v2.6.5: Usage Ops proposals Approve / Deny ----
+
+    /** GET /api/reports/usage/:date/:type/proposals/decisions -> decided proposal ids. */
+    public java.util.Set<String> listProposalDecisions(String reportKey) throws IOException {
+        String path = ProposalId.decisionsPath("usage", reportKey);
+        if (path == null) throw new ApiException(400, "Decisions are not available for this report.");
+        HttpResp r = request("GET", path, null, true);
+        checkAuth(r);
+        if (r.code < 200 || r.code >= 300) {
+            throw new ApiException(r.code, Models.parseErrorMessage(r.body, "Could not load proposal decisions."));
+        }
+        try {
+            return ProposalId.parseDecided(r.body);
+        } catch (Exception e) {
+            throw new ApiException(500, "Could not read proposal decisions.");
+        }
+    }
+
+    /** POST .../proposals/decision { proposal_id, decision } -> 201 created / 200 already decided. */
+    public ProposalId.Result decideProposal(String reportKey, String proposalId, String decision) throws IOException {
+        String path = ProposalId.decisionPath("usage", reportKey);
+        if (path == null) throw new ApiException(400, "Decisions are not available for this report.");
+        if (!ProposalId.validDecision(decision)) throw new ApiException(400, "Invalid decision.");
+        HttpResp r = request("POST", path, ProposalId.payload(proposalId, decision), true);
+        checkAuth(r);
+        if (r.code < 200 || r.code >= 300) {
+            throw new ApiException(r.code, Models.parseErrorMessage(r.body, "Could not save your decision."));
+        }
+        try {
+            return ProposalId.parseResult(r.body, proposalId, decision);
+        } catch (Exception e) {
+            // 2xx means it was recorded even if the body is unreadable.
+            return new ProposalId.Result(r.code == 201, proposalId, decision);
+        }
+    }
+
     /**
      * Fetches single-use 30s SSO launch URL by stopping at the 302 redirect.
      */

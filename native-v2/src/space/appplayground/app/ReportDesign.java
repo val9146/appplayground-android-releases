@@ -712,7 +712,10 @@ public final class ReportDesign {
         return t.matches(".*\\b(active|on|running|live)\\b.*");
     }
 
-    public static List<Kpi> usageKpis(JSONObject x) {
+    public static List<Kpi> usageKpis(JSONObject x) { return usageKpis(x, null); }
+
+    /** PB-297 fix1: {@code awaiting} (when not null) = proposals not yet approved / denied. */
+    public static List<Kpi> usageKpis(JSONObject x, Integer awaiting) {
         Double pct = usagePct(x);
         List<JSONObject> bots = objs(x.optJSONArray("bots"));
         List<Kpi> k = new ArrayList<>();
@@ -727,7 +730,7 @@ public final class ReportDesign {
         for (JSONObject b : bots) if (activeState(b.opt("state"))) active++;
         k.add(new Kpi("Bots tracked", count(bots.size()), count(active) + " active", "sky", "bots"));
         if (x.optJSONArray("proposals") != null)
-            k.add(new Kpi("Proposals", count(x.optJSONArray("proposals").length()), "awaiting review", "amb", "proposals"));
+            k.add(new Kpi("Proposals", count(awaiting != null ? awaiting : x.optJSONArray("proposals").length()), "awaiting review", "amb", "proposals"));
         return k;
     }
 

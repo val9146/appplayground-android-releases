@@ -91,6 +91,18 @@ public class MainActivity extends Activity {
         @Override public void onSessionExpired() { forceSignOutLocal(); }
         @Override public boolean isForeground() { return isForeground && signedIn; }
     };
+    // PB-297 fix1 v2.6.5: Approve / Deny on Usage Ops proposals (day/rolling usage reports).
+    private final ProposalPanel.Host proposalHost = new ProposalPanel.Host() {
+        @Override public ApiClient api() { return api; }
+        @Override public java.util.concurrent.ExecutorService bg() { return bg; }
+        @Override public Handler ui() { return ui; }
+        @Override public void onSessionExpired() { forceSignOutLocal(); }
+        @Override public void rerender(String key) {
+            if (!signedIn || !"usage".equals(activeLane) || selectedRow == null || key == null
+                    || !key.equals(selectedRow.key)) return;
+            rerenderDetailKeepScroll();
+        }
+    };
     /** PB-286 v2.6.1: United Pay & Flights ledger UI state (search, filters, toggles). */
     private final UnitedScreen.State unitedState = new UnitedScreen.State();
     private String pendingDeepLink = null;
@@ -1937,7 +1949,7 @@ public class MainActivity extends Activity {
                         });
                 break;
             case "usage":
-                ReportRenderers.renderUsage(this, body, selectedRow, wide);
+                ReportRenderers.renderUsage(this, body, selectedRow, wide, proposalHost);
                 break;
             case "united":
                 if (UnitedModel.isUnitedPay(selectedRow)) {

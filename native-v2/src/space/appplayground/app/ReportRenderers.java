@@ -1758,9 +1758,19 @@ public final class ReportRenderers {
             "routine_leaderboard_last_30_days", "last_7_days_by_bot", "last_30_days_by_bot", "window_snapshots", "images"};
 
     public static void renderUsage(Context ctx, LinearLayout root, Models.ReportRow row, boolean wide) {
+        renderUsage(ctx, root, row, wide, null);
+    }
+
+    /** PB-297 fix1 v2.6.5: {@code ph} (may be null) adds Approve / Deny on day/rolling usage proposals. */
+    public static void renderUsage(final Context ctx, LinearLayout root, Models.ReportRow row, final boolean wide,
+                                   ProposalPanel.Host ph) {
         JSONObject x = row.data != null ? row.data : new JSONObject();
-        ReportKit.LaneState ls = ReportKit.state("usage", row);
-        ReportKit.add(ctx, root, ReportKit.kpiGrid(ctx, ReportDesign.usageKpis(x), wide));
+        final ReportKit.LaneState ls = ReportKit.state("usage", row);
+        List<JSONObject> props = ReportDesign.objs(x.optJSONArray("proposals"));
+        ProposalPanel.mount(ph, row);
+        Integer awaiting = ProposalPanel.enabled(ph, row) && x.optJSONArray("proposals") != null
+                ? ProposalPanel.active(ph, row, props).size() : null;
+        ReportKit.add(ctx, root, ReportKit.kpiGrid(ctx, ReportDesign.usageKpis(x, awaiting), wide));
 
         if (!ReportDesign.blank(x.opt("status_summary")) || !ReportDesign.blank(x.opt("data_notes"))) {
             LinearLayout c = ReportKit.section(ctx, "USAGE OPS", "Status", null);
@@ -1798,10 +1808,9 @@ public final class ReportRenderers {
             ReportKit.add(ctx, root, c);
         }
 
-        List<JSONObject> props = ReportDesign.objs(x.optJSONArray("proposals"));
         if (!props.isEmpty()) {
-            LinearLayout c = ReportKit.section(ctx, "SAVINGS", "Proposals", ReportKit.items(props.size(), "proposal"));
-            for (int i = 0; i < props.size(); i++) c.addView(proposalCard(ctx, props.get(i), i + 1, ls, wide), ReportKit.top(ctx, 10));
+            LinearLayout c = ReportKit.section(ctx, "SAVINGS", "Proposals", ProposalPanel.sub(ph, row, props));
+            ProposalPanel.fill(ctx, c, ph, row, props, (p, rank, actions) -> proposalCard(ctx, p, rank, ls, wide, actions));
             ReportKit.add(ctx, root, c);
         }
 
@@ -1855,7 +1864,11 @@ public final class ReportRenderers {
         return c;
     }
 
-    private static View proposalCard(Context ctx, JSONObject p, int rank, ReportKit.LaneState ls, boolean wide) {
+    // PB-297 fix1: header = rank + title only (title always gets the full remaining width
+    // and wraps normally); the approval_needed badge sits on its own line under the title
+    // and wraps (Dec 22 reports send a long sentence there, which squeezed the title to
+    // ~0 width as a single-line badge). Approve / Deny (when given) go at the bottom.
+    private static View proposalCard(Context ctx, JSONObject p, int rank, ReportKit.LaneState ls, boolean wide, View actions) {
         LinearLayout c = ReportKit.vbox(ctx);
         c.setBackground(UiKit.roundRect(ReportKit.ROW_ALT, ReportKit.LINE, UiKit.dp(ctx, 1), UiKit.dp(ctx, 12)));
         c.setPadding(UiKit.dp(ctx, 12), UiKit.dp(ctx, 11), UiKit.dp(ctx, 12), UiKit.dp(ctx, 11));
@@ -1870,20 +1883,29 @@ public final class ReportRenderers {
         LinearLayout.LayoutParams tlp = ReportKit.weight(1f);
         tlp.leftMargin = UiKit.dp(ctx, 9);
         head.addView(t, tlp);
+        c.addView(head, UiKit.matchWrap(0));
         Object ap = p.opt("approval_needed");
         if (ap != null && ap != JSONObject.NULL) {
             String lbl = Boolean.TRUE.equals(ap) ? "Approval needed" : Boolean.FALSE.equals(ap) ? "No approval needed" : DisplayText.of(ap);
             String tone = Boolean.TRUE.equals(ap) ? "warn" : Boolean.FALSE.equals(ap) ? "good" : "plain";
+            TextView badge = ReportKit.badge(ctx, lbl, tone);
+            badge.setSingleLine(false);
+            badge.setMaxLines(Integer.MAX_VALUE);
+            badge.setEllipsize(null);
+            badge.setLineSpacing(UiKit.dp(ctx, 1), 1f);
+            badge.setPadding(UiKit.dp(ctx, 8), UiKit.dp(ctx, 3), UiKit.dp(ctx, 8), UiKit.dp(ctx, 3));
             LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            blp.leftMargin = UiKit.dp(ctx, 8);
-            head.addView(ReportKit.badge(ctx, lbl, tone), blp);
+            blp.leftMargin = UiKit.dp(ctx, 31); // under the title (22dp rank + 9dp gap)
+            blp.topMargin = UiKit.dp(ctx, 6);
+            c.addView(badge, blp);
         }
-        c.addView(head);
         Object sv = p.opt("savings");
         c.addView(ReportKit.kv(ctx, "Savings", ReportDesign.blank(sv) ? ReportDesign.DASH
                 : Models.isFiniteDouble(sv) ? ReportDesign.pct(sv) : DisplayText.of(sv)), ReportKit.top(ctx, 6));
         c.addView(ReportKit.kv(ctx, "Functionality cost", ReportDesign.blank(p.opt("functionality_cost")) ? ReportDesign.DASH
                 : DisplayText.of(p.opt("functionality_cost"))));
+        // Always shown, like the web ("Not estimated" when missing / blank).
+        c.addView(ReportKit.kv(ctx, "Estimated credit savings", ProposalId.savingsLine(p.opt("est_credit_savings"))));
         for (String[] k : new String[][]{{"expected_saving_note", "Expected saving"}, {"measured_evidence", "Measured evidence"}}) {
             if (ReportDesign.blank(p.opt(k[0]))) continue;
             LinearLayout nb = ReportKit.vbox(ctx);
@@ -1892,12 +1914,13 @@ public final class ReportRenderers {
             c.addView(nb, ReportKit.top(ctx, 8));
         }
         JSONObject rest = ReportKit.without(p, ReportKit.set("proposal", "savings", "functionality_cost", "approval_needed",
-                "expected_saving_note", "measured_evidence"));
+                "expected_saving_note", "measured_evidence", "id", "est_credit_savings"));
         if (rest.length() > 0) {
             LinearLayout rb = ReportKit.vbox(ctx);
             ReportKit.kvList(ctx, rb, rest);
             c.addView(rb, ReportKit.top(ctx, 6));
         }
+        if (actions != null) c.addView(actions, ReportKit.top(ctx, 12));
         return c;
     }
 

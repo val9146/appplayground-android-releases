@@ -178,8 +178,8 @@ public class BiometricTest {
 
         // ---- Version pin + manifest -----------------------------------------
         String mf = new String(java.nio.file.Files.readAllBytes(new java.io.File("AndroidManifest.xml").toPath()), "UTF-8");
-        ok("version.code.14", mf.contains("android:versionCode=\"14\""));
-        ok("version.name.2.6.4", mf.contains("android:versionName=\"2.6.4\""));
+        ok("version.code.15", mf.contains("android:versionCode=\"15\""));
+        ok("version.name.2.6.5", mf.contains("android:versionName=\"2.6.5\""));
         ok("perm.use_biometric", mf.contains("android.permission.USE_BIOMETRIC"));
         ok("perm.post_notifications.kept", mf.contains("android.permission.POST_NOTIFICATIONS"));
         ok("perm.boot.kept", mf.contains("android.permission.RECEIVE_BOOT_COMPLETED"));
