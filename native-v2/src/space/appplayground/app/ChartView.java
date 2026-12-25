@@ -232,19 +232,23 @@ public final class ChartView extends View {
             }
         }
 
-        // X-axis labels (max 5 evenly spaced)
-        axisTextPaint.setTextAlign(Paint.Align.CENTER);
-        int ticks = Math.min(n, 5);
-        for (int t = 0; t < ticks; t++) {
-            int idx = ticks == 1 ? 0 : Math.round((n - 1) * (t / (float) (ticks - 1)));
-            float x = isBar
-                    ? padL + (pw / Math.max(1, n)) * idx + (pw / Math.max(1, n)) / 2f
-                    : (n == 1 ? padL + pw / 2f : padL + pw * (idx / (float) (n - 1)));
-            if (t == 0) axisTextPaint.setTextAlign(Paint.Align.LEFT);
-            else if (t == ticks - 1) axisTextPaint.setTextAlign(Paint.Align.RIGHT);
-            else axisTextPaint.setTextAlign(Paint.Align.CENTER);
-            String xl = Models.fmtShortDay(model.labels.get(idx));
-            c.drawText(xl, x, h - 6f * density, axisTextPaint);
+        // PB-309: X-axis labels — short dates ("Nov 14"), thinned to what fits the measured
+        // plot width, clamped inside the view, never overlapping (logic in AxisLabels, unit-tested).
+        axisTextPaint.setTextAlign(Paint.Align.LEFT);
+        float[] centers = new float[n];
+        for (int i = 0; i < n; i++) {
+            centers[i] = isBar
+                    ? padL + (pw / Math.max(1, n)) * i + (pw / Math.max(1, n)) / 2f
+                    : (n == 1 ? padL + pw / 2f : padL + pw * (i / (float) (n - 1)));
+        }
+        List<String> texts = AxisLabels.format(model.labels);
+        AxisLabels.Measurer meas = new AxisLabels.Measurer() {
+            @Override public float width(String s) { return axisTextPaint.measureText(s == null ? "" : s); }
+        };
+        float gap = AxisLabels.gapFor(AxisLabels.maxWidth(texts, meas), 12f * density, 48f * density);
+        AxisLabels.Layout xl = AxisLabels.layout(texts, centers, 2f * density, w - 2f * density, gap, meas);
+        for (int j = 0; j < xl.count(); j++) {
+            c.drawText(xl.texts[j], xl.lefts[j], h - 6f * density, axisTextPaint);
         }
     }
 
