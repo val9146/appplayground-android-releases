@@ -50,6 +50,11 @@ public final class SettleSwipeRow extends FrameLayout {
     private boolean dragging, armed, done;
 
     public SettleSwipeRow(Context ctx, View card, String rightText, int rightColor, Listener listener) {
+        this(ctx, card, rightText, rightColor, listener, 12);
+    }
+
+    /** PB-314 v2.6.8: {@code revealRadiusDp} 0 for the flat compact ledger rows. */
+    public SettleSwipeRow(Context ctx, View card, String rightText, int rightColor, Listener listener, int revealRadiusDp) {
         super(ctx);
         this.card = card;
         this.rightColor = rightColor;
@@ -60,7 +65,7 @@ public final class SettleSwipeRow extends FrameLayout {
         maxThreshold = UiKit.dp(ctx, 160);
 
         reveal = new FrameLayout(ctx);
-        revealBg = UiKit.roundRect(rightColor, Color.TRANSPARENT, 0, UiKit.dp(ctx, 12));
+        revealBg = UiKit.roundRect(rightColor, Color.TRANSPARENT, 0, UiKit.dp(ctx, revealRadiusDp));
         reveal.setBackground(revealBg);
         reveal.setVisibility(INVISIBLE);
         rightLabel = label(ctx, "\u2192  " + rightText, Gravity.START | Gravity.CENTER_VERTICAL);

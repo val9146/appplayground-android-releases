@@ -1208,20 +1208,12 @@ public final class ReportRenderers {
             empty.setPadding(UiKit.dp(ctx, 8), UiKit.dp(ctx, 18), UiKit.dp(ctx, 8), UiKit.dp(ctx, 12));
             panel.addView(empty, UiKit.matchWrap(0));
         } else {
-            final java.util.IdentityHashMap<JSONObject, Models.ClaimRow> byRow = new java.util.IdentityHashMap<>();
+            // PB-314 v2.6.8: compact ledger list (United pay-table format).
             List<JSONObject> rows = new ArrayList<>();
-            for (Models.ClaimRow c : list) { byRow.put(c.row, c); rows.add(c.row); }
+            for (Models.ClaimRow c : list) rows.add(c.row);
             final String dir = v.movable ? (archivedSide ? "restore" : "archive") : null;
-            ReportKit.TableOpts o = new ReportKit.TableOpts();
-            o.name = archivedSide ? "archived claims" : "active claims";
-            o.unit = "claims";
-            o.placeholder = "Search flight, type, confirmation, notes…";
-            o.filter = r -> r.opt("status");
-            String tk = findClaimTitle(rows.get(0));
-            o.titleKey = tk != null ? tk : null;
-            if (dir != null) o.extra = r -> claimMoveBox(ctx, byRow.get(r), dir, st, wide, actions);
-            panel.addView(ReportKit.table(ctx, "claims-" + side, rows,
-                    ReportDesign.cols(rows, ReportDesign.CLAIM_PREFER, ReportDesign.claimTypes()), o, ls, wide), ReportKit.top(ctx, 10));
+            panel.addView(LedgerList.build(ctx, rows, claimsLedger(ctx, list, side, dir, st, actions, ls, wide), wide),
+                    ReportKit.top(ctx, 10));
         }
         ReportKit.add(ctx, root, panel);
 
@@ -1248,33 +1240,180 @@ public final class ReportRenderers {
         ReportKit.add(ctx, root, ReportKit.more(ctx, "More details", more, ls, wide));
     }
 
-    /** Archive / Restore button (and a row error) for one claim row. */
-    private static View claimMoveBox(Context ctx, final Models.ClaimRow c, final String dir, ClaimsUiState st,
-                                     boolean wide, final ClaimActions actions) {
+    // ---- PB-314 v2.6.8: claims ledger (web claimsV2 lgTable) --------------------------------
+    // Grouped by month of the flight date (else paid date), newest first, NO DATE last.
+    // Cover: Date · Status · Claimed (Active) or Paid (Archived) · Archive/Restore; inner
+    // screen: Date · Flight · Type · Pairing · Status · Paid date · Claimed · Paid · Notes.
+    // Every field (full status, notes, confirmation, ...) is in the tap-to-expand row.
+
+    private static final String[] CLAIM_DETAIL_PREF = {"flight_date", "flight", "claim_type", "pairing_or_report",
+            "status", "confirmation", "paid_date", "amount_claimed", "amount_paid", "notes"};
+
+    private static String lgStr(Object v) {
+        return ReportDesign.blank(v) ? "" : String.valueOf(v).trim();
+    }
+
+    private static String lgCell(Object v) {
+        return ReportDesign.blank(v) ? ReportDesign.DASH : ReportDesign.text(v);
+    }
+
+    private static LedgerList.Col lgTextCol(final Context ctx, final String key, String title, float w, int color,
+                                            boolean bold) {
+        return new LedgerList.Col(key, title).flex(w)
+                .cell((i, r) -> LedgerList.cellText(ctx, lgCell(r.opt(key)), color, bold, false))
+                .sort(r -> LedgerModel.sortValue(r.opt(key), false));
+    }
+
+    private static LedgerList.Cfg claimsLedger(final Context ctx, final List<Models.ClaimRow> list, final String side,
+                                               final String dir, final ClaimsUiState st, final ClaimActions actions,
+                                               ReportKit.LaneState ls, final boolean wide) {
+        final boolean archived = Models.SIDE_ARCHIVED.equals(side);
+        final int avail = LedgerList.availDp(ctx, wide);
+        LedgerList.Cfg cfg = new LedgerList.Cfg();
+        cfg.id = "claims-" + side;
+        cfg.name = archived ? "Archived claims" : "Active claims";
+        cfg.placeholder = "Search flight, type, confirmation, notes…";
+        cfg.q = ls.table("lg-claims-" + side, "flight_date", -1);
+        cfg.open = ls.open;
+        cfg.openPrefix = "lg:claims-" + side + ":";
+        cfg.key = (i, r) -> {
+            Models.ClaimRow c = list.get(i);
+            return c.fingerprint != null ? c.fingerprint : side + ":" + c.sourceIndex;
+        };
+        cfg.groupCol = "flight_date";
+        cfg.groups = new ArrayList<>();
+        boolean anyStatus = false, anyFp = false;
+        for (Models.ClaimRow c : list) {
+            cfg.groups.add(LedgerModel.claimGroup(c.row));
+            if (!ReportDesign.blank(c.row.opt("status"))) anyStatus = true;
+            if (c.fingerprint != null) anyFp = true;
+        }
+        cfg.groupInfo = rs -> LedgerModel.claimsGroupInfo(rs, archived);
+        cfg.filterKey = anyStatus ? "status" : null;
+        cfg.tooltip = (i, r) -> ReportDesign.blank(r.opt("status")) ? null : lgStr(r.opt("status"));
+        final int cap = wide ? LedgerModel.CAP : LedgerModel.CLAIMS_COVER_CAP;
+
+        cfg.cols.add(new LedgerList.Col("flight_date", "Date").date()
+                .fixed((i, r) -> LedgerModel.shortDay(LedgerModel.claimDateValue(r)), false, 110)
+                .cell((i, r) -> LedgerList.cellText(ctx, LedgerModel.shortDay(LedgerModel.claimDateValue(r)),
+                        LedgerList.CELL_FG, false, false))
+                .sort(r -> LedgerModel.sortValue(LedgerModel.claimDateValue(r), false)));
+        if (wide) {
+            cfg.cols.add(lgTextCol(ctx, "flight", "Flight", 0.8f, LedgerList.CELL_FG, false).drop(2));
+            cfg.cols.add(lgTextCol(ctx, "claim_type", "Type", 1f, ReportKit.NAVY, true));
+            cfg.cols.add(lgTextCol(ctx, "pairing_or_report", "Pairing", 0.8f, LedgerList.CELL_FG, false).drop(4));
+        }
+        LedgerList.Col sc = new LedgerList.Col("status", "Status")
+                .cell((i, r) -> LedgerList.pillCell(ctx, LedgerModel.pillLabel(r.opt("status"), cap), lgStr(r.opt("status")), wide))
+                .sort(r -> LedgerModel.sortValue(r.opt("status"), false));
+        if (wide) sc.pill((i, r) -> LedgerModel.pillLabel(r.opt("status"), cap), 230);
+        else sc.flex(1f);
+        cfg.cols.add(sc);
+        if (wide && avail >= 900) cfg.cols.add(lgTextCol(ctx, "confirmation", "Conf.", 0.8f, LedgerList.CELL_FG, false).drop(5));
+        if (wide) {
+            cfg.cols.add(new LedgerList.Col("paid_date", "Paid date").date().drop(3)
+                    .fixed((i, r) -> LedgerModel.shortDay(r.opt("paid_date")), false, 110)
+                    .cell((i, r) -> LedgerList.cellText(ctx, LedgerModel.shortDay(r.opt("paid_date")), LedgerList.CELL_FG, false, false))
+                    .sort(r -> LedgerModel.sortValue(r.opt("paid_date"), false)));
+        }
+        for (final String mk : new String[]{"amount_claimed", "amount_paid"}) {
+            boolean claimed = "amount_claimed".equals(mk);
+            if (!wide && claimed == archived) continue;  // cover: Claimed (Active) or Paid (Archived)
+            cfg.cols.add(new LedgerList.Col(mk, claimed ? "Claimed" : "Paid").num()
+                    .fixed((i, r) -> ReportDesign.money(r.opt(mk)), true, 140)
+                    .cell((i, r) -> LedgerList.moneyCell(ctx, ReportDesign.money(r.opt(mk))))
+                    .sort(r -> LedgerModel.sortValue(r.opt(mk), true)));
+        }
+        if (wide) cfg.cols.add(lgTextCol(ctx, "notes", "Notes", 1.5f, ReportKit.MUT, false).drop(1));
+
+        if (dir != null && anyFp) {
+            final boolean withText = wide && avail >= 900;
+            cfg.actionDp = withText ? 112 : 44;
+            cfg.action = (i, r) -> claimMoveButton(ctx, list.get(i), dir, st, withText, actions);
+        }
+        cfg.after = (i, r) -> {
+            Models.ClaimRow c = list.get(i);
+            if (st.errMessage == null || c.fingerprint == null || !c.fingerprint.equals(st.errFingerprint)) return null;
+            LinearLayout e = ReportKit.vbox(ctx);
+            e.setBackgroundColor(0xFFFEF2F2);
+            e.setPadding(UiKit.dp(ctx, 8), UiKit.dp(ctx, 6), UiKit.dp(ctx, 8), UiKit.dp(ctx, 6));
+            e.addView(claimErrText(ctx, st.errMessage), UiKit.matchWrap(0));
+            return e;
+        };
+        cfg.detail = (i, r) -> claimDetail(ctx, r, wide);
+        return cfg;
+    }
+
+    /** Compact Archive / Restore control at the end of a claim row (same call, busy and disabled states). */
+    private static View claimMoveButton(Context ctx, final Models.ClaimRow c, final String dir, ClaimsUiState st,
+                                        boolean withText, final ClaimActions actions) {
         if (c == null || c.fingerprint == null) return null;
-        LinearLayout box = ReportKit.vbox(ctx);
-        String err = st.errMessage != null && c.fingerprint.equals(st.errFingerprint) ? st.errMessage : null;
-        if (err != null) box.addView(claimErrText(ctx, err), UiKit.matchWrap(0));
         String busyFp = st.busyFingerprint;
         boolean busy = c.fingerprint.equals(busyFp);
         boolean archive = "archive".equals(dir);
-        String label = busy ? (archive ? "Archiving…" : "Restoring…") : (archive ? "Archive" : "Restore · Move to Active");
-        TextView btn = ReportKit.button(ctx, label, !archive);
-        btn.setEnabled(busyFp == null);
-        if (busyFp != null) btn.setAlpha(busy ? 0.85f : 0.5f);
-        btn.setContentDescription(busy ? label : (archive ? "Archive this claim" : "Restore this claim, move to Active"));
+        String full = archive ? "Archive" : "Restore · Move to Active";
+        String label = busy ? (archive ? "Archiving…" : "Restoring…") : (archive ? "Archive" : "Restore");
         final int idx = c.sourceIndex;
         final String fp = c.fingerprint;
-        btn.setOnClickListener(vw -> {
-            vw.setEnabled(false);
-            actions.onClaimMove(dir, idx, fp);
-        });
-        LinearLayout br = ReportKit.hbox(ctx);
-        br.setGravity(Gravity.END);
-        br.addView(btn, new LinearLayout.LayoutParams(
-                wide ? ViewGroup.LayoutParams.WRAP_CONTENT : ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-        box.addView(br, UiKit.matchWrap(err != null ? UiKit.dp(ctx, 6) : 0));
+        View btn = LedgerList.actionButton(ctx, archive ? R.drawable.ic_lg_archive : R.drawable.ic_lg_restore,
+                archive ? LedgerList.BTN_ARCHIVE : LedgerList.BTN_RESTORE, label,
+                busy ? label : (archive ? "Archive this claim" : "Restore this claim, move to Active"),
+                withText, busy, busyFp == null, vw -> {
+                    vw.setEnabled(false);
+                    actions.onClaimMove(dir, idx, fp);
+                });
+        btn.setTooltipText(busy ? label : full);
+        return btn;
+    }
+
+    /** Expanded claim row: every field (full status), then the notes (web claimDetail). */
+    private static View claimDetail(Context ctx, JSONObject r, boolean wide) {
+        List<String> keys = new ArrayList<>();
+        List<String> pref = Arrays.asList(CLAIM_DETAIL_PREF);
+        for (String k : CLAIM_DETAIL_PREF) if (r.has(k)) keys.add(k);
+        Iterator<String> it = r.keys();
+        while (it.hasNext()) {
+            String k = it.next();
+            if (!pref.contains(k)) keys.add(k);
+        }
+        keys.remove("notes");
+        List<LedgerList.Item> items = new ArrayList<>();
+        for (String k : keys) {
+            Object v = r.opt(k);
+            View val;
+            if ("status".equals(k)) {
+                val = LedgerList.fullBadge(ctx, lgStr(v));
+            } else if (ReportDesign.blank(v)) {
+                val = LedgerList.dd(ctx, ReportDesign.DASH);
+            } else if (v instanceof JSONObject || v instanceof JSONArray) {
+                LinearLayout b = ReportKit.vbox(ctx);
+                GenericRenderer.renderInto(ctx, b, k, v, 2);
+                val = b;
+            } else if ("amount_claimed".equals(k) || "amount_paid".equals(k)) {
+                TextView t = LedgerList.dd(ctx, ReportDesign.money(v));
+                t.setTextColor(ReportKit.NAVY);
+                t.setTypeface(Typeface.DEFAULT_BOLD);
+                val = t;
+            } else if (v instanceof String && ((String) v).trim().matches("^\\d{4}-\\d{2}-\\d{2}$")) {
+                val = LedgerList.dd(ctx, Models.fmtDay(((String) v).trim()));
+            } else {
+                val = LedgerList.dd(ctx, Models.claimCellText(k, v));
+            }
+            items.add(new LedgerList.Item(Models.humanLabel(k), val, "status".equals(k)));
+        }
+        LinearLayout box = ReportKit.vbox(ctx);
+        box.addView(LedgerList.dl(ctx, items, wide), UiKit.matchWrap(0));
+        Object n = r.opt("notes");
+        if (!ReportDesign.blank(n)) {
+            if (n instanceof String) {
+                box.addView(LedgerList.noteBlock(ctx, DisplayText.cleanString(((String) n).trim())), ReportKit.top(ctx, 10));
+            } else {
+                LinearLayout nb = ReportKit.vbox(ctx);
+                nb.addView(ReportKit.eyebrow(ctx, "Notes", ReportKit.MUT2));
+                GenericRenderer.renderInto(ctx, nb, "notes", n, 2);
+                box.addView(nb, ReportKit.top(ctx, 10));
+            }
+        }
         return box;
     }
 
@@ -1624,8 +1763,8 @@ public final class ReportRenderers {
                 archivedSide ? "Archives" : "Active settlements",
                 Models.fmtNum(list.size(), 0) + " item" + (list.size() == 1 ? "" : "s")
                         + (counts[2] > 0 ? " · " + counts[2] + " deleted" : ""));
-        panel.addView(ReportKit.muted(ctx, archivedSide ? "Swipe right to restore, left to delete"
-                : "Swipe right to archive, left to delete"), ReportKit.top(ctx, 4));
+        panel.addView(ReportKit.muted(ctx, archivedSide ? "Tap a row for details · swipe right to restore · swipe left to delete"
+                : "Tap a row for details · swipe right to archive · swipe left to delete"), ReportKit.top(ctx, 4));
         if (list.isEmpty()) {
             TextView empty = UiKit.muted(ctx, archivedSide
                     ? "Nothing archived yet. Swipe a settlement right to archive it."
@@ -1634,25 +1773,8 @@ public final class ReportRenderers {
             empty.setPadding(UiKit.dp(ctx, 8), UiKit.dp(ctx, 18), UiKit.dp(ctx, 8), UiKit.dp(ctx, 12));
             panel.addView(empty, UiKit.matchWrap(0));
         } else {
-            String primary = Models.settlePrimaryClaimant(items);
-            String soonLimit = "";
-            try {
-                soonLimit = java.time.LocalDate.parse(st.today).plusDays(14).toString();
-            } catch (Exception ignored) {}
-            for (int i = 0; i < list.size(); i++) {
-                Models.SettleItem it = list.get(i);
-                View card = settleCard(ctx, it, Models.settleShowClaimant(items, it, primary), archivedSide, wide,
-                        st, soonLimit, actions);
-                View rowView = card;
-                if (it.id != null) {
-                    final String id = it.id, name = nameOr(it.row);
-                    final boolean arch = archivedSide;
-                    rowView = new SettleSwipeRow(ctx, card, arch ? "Restore" : "Archive",
-                            arch ? SettleSwipeRow.RESTORE_COLOR : SettleSwipeRow.ARCHIVE_COLOR,
-                            right -> actions.onSettleAction(id, right ? (arch ? "restore" : "archive") : "delete", name));
-                }
-                panel.addView(rowView, UiKit.matchWrap(UiKit.dp(ctx, i == 0 ? 10 : 8)));
-            }
+            // PB-314 v2.6.8: compact ledger list (United pay-table format).
+            panel.addView(settleLedger(ctx, items, list, archivedSide, wide, st, actions, ls), ReportKit.top(ctx, 10));
         }
         ReportKit.add(ctx, root, panel);
 
@@ -1696,129 +1818,111 @@ public final class ReportRenderers {
         return n.isEmpty() ? "Untitled settlement" : n;
     }
 
-    private static View settleCard(Context ctx, Models.SettleItem it, boolean showClaimant, boolean archivedSide,
-                                   boolean wide, SettleUiState st, String soonLimit, final SettleActions actions) {
-        JSONObject r = it.row;
-        LinearLayout card = new LinearLayout(ctx);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(UiKit.roundRect(Color.WHITE, ReportKit.LINE, UiKit.dp(ctx, 1), UiKit.dp(ctx, 12)));
-        int p = UiKit.dp(ctx, 12);
-        card.setPadding(p, p, p, p);
+    // ---- PB-314 v2.6.8: settlements ledger (web settleTable) ---------------------------------
+    // Grouped by status, most urgent first (Blocked / Missed, Pending / Not open yet, Filed,
+    // Paid, Skipped / Ineligible / other, NO STATUS). Cover: Case · Status · Archive/Restore +
+    // Delete; inner screen adds Deadline · Filed · Estimated · Paid · Notes. Rows still swipe
+    // (right = Archive / Restore, left = Delete); tap a row for every field and the notes.
 
-        // Title, claimant / section, status pill
-        LinearLayout top = new LinearLayout(ctx);
-        top.setOrientation(LinearLayout.HORIZONTAL);
-        top.setGravity(Gravity.TOP);
-        LinearLayout titles = new LinearLayout(ctx);
-        titles.setOrientation(LinearLayout.VERTICAL);
-        TextView tv = new TextView(ctx);
-        tv.setText(DisplayText.cleanString(nameOr(r)));
-        tv.setTextColor(ReportKit.NAVY);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-        titles.addView(tv);
-        if (showClaimant) {
-            TextView cl = UiKit.muted(ctx, DisplayText.cleanString(Models.settleClaimant(r)));
-            cl.setTypeface(Typeface.DEFAULT_BOLD);
-            titles.addView(cl);
-        }
-        if (it.section != null) {
-            TextView sec = new TextView(ctx);
-            sec.setText(it.section.toUpperCase(Locale.US));
-            sec.setTextColor(ReportKit.BLUE);
-            sec.setLetterSpacing(0.06f);
-            sec.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-            sec.setTypeface(Typeface.DEFAULT_BOLD);
-            titles.addView(sec);
-        }
-        top.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        String status = r.opt("status") instanceof String ? ((String) r.opt("status")).trim() : "";
-        if (!status.isEmpty()) {
-            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            plp.leftMargin = UiKit.dp(ctx, 8);
-            top.addView(ReportKit.badge(ctx, DisplayText.cleanString(status)), plp);
-        }
-        card.addView(top);
+    private static String settleFieldText(Object v, String k) {
+        if (("estimated_amount".equals(k) || "paid_amount".equals(k)) && Models.isFiniteDouble(v))
+            return Models.fmtUsd(((Number) v).doubleValue());
+        if (v instanceof String && ((String) v).trim().matches("^\\d{4}-\\d{2}-\\d{2}$")) return Models.fmtDay(((String) v).trim());
+        return DisplayText.formatScalar(k, v);
+    }
 
-        // Fields: known ones in tracker order, then other scalar fields
-        List<View> cells = new ArrayList<>();
-        for (String[] f : SETTLE_FIELDS) {
-            Object v = r.opt(f[0]);
-            if (v == null || v == JSONObject.NULL || "".equals(v)) continue;
-            boolean money = f[0].endsWith("_amount");
-            String text = money && Models.isFiniteDouble(v) ? Models.fmtUsd(((Number) v).doubleValue())
-                    : DisplayText.formatScalar(f[0], v);
-            LinearLayout kv = claimKv(ctx, f[1], text, money);
-            if ("deadline".equals(f[0]) && v instanceof String && !soonLimit.isEmpty()
-                    && ((String) v).compareTo(st.today) >= 0 && ((String) v).compareTo(soonLimit) <= 0) {
-                TextView val = (TextView) kv.getChildAt(1);
-                val.setTextColor(ReportKit.BAD);
-                val.setTypeface(Typeface.DEFAULT_BOLD);
-            }
-            cells.add(kv);
-        }
-        Iterator<String> keys = r.keys();
-        while (keys.hasNext()) {
-            String k = keys.next();
-            Object v = r.opt(k);
-            if (SETTLE_SKIP.contains(k) || v == null || v == JSONObject.NULL || "".equals(v)
-                    || v instanceof JSONObject || v instanceof JSONArray) continue;
-            cells.add(claimKv(ctx, Models.humanLabel(k), DisplayText.formatScalar(k, v), false));
-        }
-        int perRow = wide ? 2 : 1;
-        for (int i = 0; i < cells.size(); i += perRow) {
-            if (perRow == 1) {
-                card.addView(cells.get(i), UiKit.matchWrap(UiKit.dp(ctx, i == 0 ? 8 : 4)));
-            } else {
-                LinearLayout gr = UiKit.gridRow(ctx, 16);
-                UiKit.addGridCell(ctx, gr, cells.get(i), 16, true);
-                if (i + 1 < cells.size()) UiKit.addGridCell(ctx, gr, cells.get(i + 1), 16, false);
-                else UiKit.addGridSpacer(ctx, gr, 16);
-                card.addView(gr, UiKit.matchWrap(UiKit.dp(ctx, i == 0 ? 8 : 4)));
-            }
-        }
+    private static String settleMoney(Object v, String k) {
+        return ReportDesign.blank(v) ? ReportDesign.DASH : settleFieldText(v, k);
+    }
 
-        // Notes (long notes collapsible)
-        String notes = r.opt("notes") instanceof String ? ((String) r.opt("notes")).trim() : "";
-        if (!notes.isEmpty()) {
-            if (notes.length() > 140 && it.id != null) {
-                final String id = it.id;
-                boolean open = st.openNotes.contains(id);
-                TextView tog = UiKit.muted(ctx, (open ? "\u25BE  Hide notes" : "\u25B8  Notes"));
-                tog.setTypeface(Typeface.DEFAULT_BOLD);
-                tog.setClickable(true);
-                tog.setFocusable(true);
-                tog.setPadding(0, UiKit.dp(ctx, 4), 0, UiKit.dp(ctx, 4));
-                tog.setOnClickListener(v -> actions.onToggleNotes(id));
-                card.addView(tog, UiKit.matchWrap(UiKit.dp(ctx, 6)));
-                if (open) {
-                    TextView body = UiKit.bodyText(ctx, DisplayText.cleanString(notes));
-                    body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-                    card.addView(body, UiKit.matchWrap(UiKit.dp(ctx, 2)));
-                }
-            } else {
-                TextView body = UiKit.bodyText(ctx, DisplayText.cleanString(notes));
-                body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-                card.addView(body, UiKit.matchWrap(UiKit.dp(ctx, 8)));
+    private static View settleLedger(final Context ctx, final List<Models.SettleItem> items,
+                                     final List<Models.SettleItem> list, final boolean archivedSide, final boolean wide,
+                                     final SettleUiState st, final SettleActions actions, ReportKit.LaneState ls) {
+        final String side = archivedSide ? Models.SIDE_ARCHIVED : Models.SIDE_ACTIVE;
+        final String primary = Models.settlePrimaryClaimant(items);
+        final int avail = LedgerList.availDp(ctx, wide);
+        final List<JSONObject> rows = new ArrayList<>();
+        final boolean[] showWho = new boolean[list.size()];
+        for (int i = 0; i < list.size(); i++) {
+            Models.SettleItem it = list.get(i);
+            rows.add(it.row);
+            showWho[i] = Models.settleShowClaimant(items, it, primary);
+        }
+        LedgerList.Cfg cfg = new LedgerList.Cfg();
+        cfg.id = "settle-" + side;
+        cfg.name = archivedSide ? "Archived settlements" : "Active settlements";
+        cfg.placeholder = "Search case, claimant, status, notes…";
+        cfg.hint = "Grouped by status · tap a column header to sort within each group";
+        cfg.q = ls.table("lg-settle-" + side, "", 1);
+        cfg.open = st.openNotes;
+        cfg.key = (i, r) -> list.get(i).id != null ? list.get(i).id : "row:" + side + ":" + i;
+        cfg.groups = LedgerModel.settleGroups(rows);
+        cfg.groupInfo = rs -> LedgerModel.settleGroupInfo(rs);
+        boolean anyStatus = false;
+        for (JSONObject r : rows) if (!ReportDesign.blank(r.opt("status"))) anyStatus = true;
+        cfg.filterKey = anyStatus ? "status" : null;
+        cfg.soon = (i, r) -> LedgerModel.settleSoon(r.opt("deadline"), st.today);
+        cfg.tooltip = (i, r) -> ReportDesign.blank(r.opt("status")) ? null : lgStr(r.opt("status"));
+        final int cap = wide ? LedgerModel.CAP : LedgerModel.SETTLE_COVER_CAP;
+
+        cfg.cols.add(new LedgerList.Col("case_name", "Case").flex(wide ? 2f : 1f)
+                .cell((i, r) -> {
+                    String who = r.opt("claimant") instanceof String ? ((String) r.opt("claimant")).trim() : "";
+                    return LedgerList.caseCell(ctx, DisplayText.cleanString(nameOr(r)),
+                            showWho[i] && !who.isEmpty() ? DisplayText.cleanString(who) : null, list.get(i).section);
+                })
+                .sort(r -> LedgerModel.sortValue(Models.settleName(r), false)));
+        cfg.cols.add(new LedgerList.Col("status", "Status")
+                .pill((i, r) -> LedgerModel.pillLabel(r.opt("status"), cap), wide ? 230 : (int) (avail * 0.46f))
+                .cell((i, r) -> LedgerList.pillCell(ctx, LedgerModel.pillLabel(r.opt("status"), cap), lgStr(r.opt("status")), wide))
+                .sort(r -> LedgerModel.sortValue(r.opt("status"), false)));
+        if (wide) {
+            cfg.cols.add(new LedgerList.Col("deadline", "Deadline").date().drop(3)
+                    .fixed((i, r) -> LedgerModel.listDay(r.opt("deadline"), st.today), true, 130)
+                    .cell((i, r) -> {
+                        boolean soon = LedgerModel.settleSoon(r.opt("deadline"), st.today);
+                        return LedgerList.cellText(ctx, LedgerModel.listDay(r.opt("deadline"), st.today),
+                                soon ? LedgerList.SOON_FG : LedgerList.CELL_FG, soon, false);
+                    })
+                    .sort(r -> LedgerModel.sortValue(r.opt("deadline"), false)));
+            cfg.cols.add(new LedgerList.Col("date_filed", "Filed").date().drop(4)
+                    .fixed((i, r) -> LedgerModel.listDay(r.opt("date_filed"), st.today), false, 130)
+                    .cell((i, r) -> LedgerList.cellText(ctx, LedgerModel.listDay(r.opt("date_filed"), st.today),
+                            LedgerList.CELL_FG, false, false))
+                    .sort(r -> LedgerModel.sortValue(r.opt("date_filed"), false)));
+            for (final String mk : new String[]{"estimated_amount", "paid_amount"}) {
+                cfg.cols.add(new LedgerList.Col(mk, "estimated_amount".equals(mk) ? "Estimated" : "Paid").num()
+                        .fixed((i, r) -> settleMoney(r.opt(mk), mk), true, 150)
+                        .cell((i, r) -> LedgerList.moneyCell(ctx, settleMoney(r.opt(mk), mk)))
+                        .sort(r -> LedgerModel.sortValue(r.opt(mk), true)));
             }
+            if (avail >= 900) {
+                cfg.cols.add(lgTextCol(ctx, "payout_method", "Payout", 0.8f, LedgerList.CELL_FG, false).drop(6));
+                cfg.cols.add(lgTextCol(ctx, "confirmation_id", "Claim ID", 0.9f, LedgerList.CELL_FG, false).drop(5));
+            }
+            cfg.cols.add(lgTextCol(ctx, "notes", "Notes", 1.4f, ReportKit.MUT, false).drop(2));
         }
 
         // Small buttons: the non-gesture alternative (and for accessibility)
-        if (it.id != null) {
+        cfg.actionDp = 82;
+        cfg.action = (i, r) -> {
+            Models.SettleItem it = list.get(i);
+            if (it.id == null) return null;
             final String id = it.id, name = nameOr(r);
-            LinearLayout acts = new LinearLayout(ctx);
-            acts.setOrientation(LinearLayout.HORIZONTAL);
-            acts.setGravity(Gravity.END);
-            Button first = archivedSide
-                    ? settleBtn(ctx, "Restore", SettleSwipeRow.RESTORE_COLOR, "Restore " + name + " to Active")
-                    : settleBtn(ctx, "Archive", SettleSwipeRow.ARCHIVE_COLOR, "Archive " + name);
+            LinearLayout acts = ReportKit.hbox(ctx);
+            acts.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
             final String firstAction = archivedSide ? "restore" : "archive";
+            View first = archivedSide
+                    ? LedgerList.actionButton(ctx, R.drawable.ic_lg_restore, LedgerList.BTN_RESTORE, "Restore",
+                    "Restore " + name + " to Active", false, false, true, null)
+                    : LedgerList.actionButton(ctx, R.drawable.ic_lg_archive, LedgerList.BTN_ARCHIVE, "Archive",
+                    "Archive " + name, false, false, true, null);
             first.setOnClickListener(v -> {
                 v.setEnabled(false);
                 actions.onSettleAction(id, firstAction, name);
             });
-            Button del = settleBtn(ctx, "Delete", SettleSwipeRow.DELETE_COLOR, "Delete " + name);
+            View del = LedgerList.actionButton(ctx, R.drawable.ic_lg_delete, LedgerList.BTN_DELETE, "Delete",
+                    "Delete " + name, false, false, true, null);
             del.setOnClickListener(v -> {
                 v.setEnabled(false);
                 actions.onSettleAction(id, "delete", name);
@@ -1826,29 +1930,63 @@ public final class ReportRenderers {
             acts.addView(first);
             LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            dlp.leftMargin = UiKit.dp(ctx, 8);
+            dlp.leftMargin = UiKit.dp(ctx, 4);
             acts.addView(del, dlp);
-            card.addView(acts, UiKit.matchWrap(UiKit.dp(ctx, 10)));
-        }
-        return card;
+            return acts;
+        };
+        // Swipe right = Archive / Restore, left = Delete (same SettleSwipeRow as the cards).
+        cfg.wrap = (i, r, unit) -> {
+            Models.SettleItem it = list.get(i);
+            if (it.id == null) return unit;
+            final String id = it.id, name = nameOr(r);
+            final boolean arch = archivedSide;
+            return new SettleSwipeRow(ctx, unit, arch ? "Restore" : "Archive",
+                    arch ? SettleSwipeRow.RESTORE_COLOR : SettleSwipeRow.ARCHIVE_COLOR,
+                    right -> actions.onSettleAction(id, right ? (arch ? "restore" : "archive") : "delete", name), 0);
+        };
+        cfg.detail = (i, r) -> settleDetail(ctx, list.get(i), showWho[i], st, wide);
+        return LedgerList.build(ctx, rows, cfg, wide);
     }
 
-    private static Button settleBtn(Context ctx, String text, int color, String description) {
-        Button b = new Button(ctx);
-        b.setText(text);
-        b.setAllCaps(false);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        b.setTypeface(Typeface.DEFAULT_BOLD);
-        b.setTextColor(color);
-        b.setBackground(UiKit.roundRect(Color.WHITE, ReportKit.PILL_LINE, UiKit.dp(ctx, 1), UiKit.dp(ctx, 10)));
-        b.setMinHeight(UiKit.dp(ctx, 36));
-        b.setMinimumHeight(UiKit.dp(ctx, 36));
-        b.setMinWidth(0);
-        b.setMinimumWidth(0);
-        b.setPadding(UiKit.dp(ctx, 14), 0, UiKit.dp(ctx, 14), 0);
-        b.setStateListAnimator(null);
-        b.setContentDescription(description);
-        return b;
+    /** Expanded settlement row: case, claimant (display rules), section, full status, every field, notes. */
+    private static View settleDetail(Context ctx, Models.SettleItem it, boolean showClaimant, SettleUiState st, boolean wide) {
+        JSONObject r = it.row;
+        List<LedgerList.Item> items = new ArrayList<>();
+        TextView name = LedgerList.dd(ctx, DisplayText.cleanString(nameOr(r)));
+        name.setTextColor(ReportKit.NAVY);
+        name.setTypeface(Typeface.DEFAULT_BOLD);
+        items.add(new LedgerList.Item("Case", name, true));
+        String who = r.opt("claimant") instanceof String ? ((String) r.opt("claimant")).trim() : "";
+        if (showClaimant && !who.isEmpty()) items.add(new LedgerList.Item("Claimant", LedgerList.dd(ctx, DisplayText.cleanString(who)), false));
+        if (it.section != null) items.add(new LedgerList.Item("Section", LedgerList.dd(ctx, it.section), false));
+        items.add(new LedgerList.Item("Status", LedgerList.fullBadge(ctx, lgStr(r.opt("status"))), true));
+        for (String[] f : SETTLE_FIELDS) {
+            Object v = r.opt(f[0]);
+            if (v == null || v == JSONObject.NULL || "".equals(v)) continue;
+            TextView t = LedgerList.dd(ctx, settleFieldText(v, f[0]));
+            if (f[0].endsWith("_amount") && Models.isFiniteDouble(v)) {
+                t.setTextColor(ReportKit.NAVY);
+                t.setTypeface(Typeface.DEFAULT_BOLD);
+            }
+            if ("deadline".equals(f[0]) && LedgerModel.settleSoon(v, st.today)) {
+                t.setTextColor(LedgerList.SOON_FG);
+                t.setTypeface(Typeface.DEFAULT_BOLD);
+            }
+            items.add(new LedgerList.Item(f[1], t, false));
+        }
+        Iterator<String> keys = r.keys();
+        while (keys.hasNext()) {
+            String k = keys.next();
+            Object v = r.opt(k);
+            if (SETTLE_SKIP.contains(k) || v == null || v == JSONObject.NULL || "".equals(v)
+                    || v instanceof JSONObject || v instanceof JSONArray) continue;
+            items.add(new LedgerList.Item(Models.humanLabel(k), LedgerList.dd(ctx, settleFieldText(v, k)), false));
+        }
+        LinearLayout box = ReportKit.vbox(ctx);
+        box.addView(LedgerList.dl(ctx, items, wide), UiKit.matchWrap(0));
+        String notes = r.opt("notes") instanceof String ? ((String) r.opt("notes")).trim() : "";
+        if (!notes.isEmpty()) box.addView(LedgerList.noteBlock(ctx, DisplayText.cleanString(notes)), ReportKit.top(ctx, 10));
+        return box;
     }
 
     // ---- 6. USAGE OPS (PB-289) ----------------------------------------------
