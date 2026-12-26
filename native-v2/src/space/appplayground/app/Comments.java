@@ -114,6 +114,37 @@ public final class Comments {
                 + (p[2] != null ? "/" + enc(p[2]) : "") + "/comments";
     }
 
+    /**
+     * PB-336 v2.6.10: /api/reports/health/<date>/<type>/export/pdf for a Health day/
+     * report key (the designed Health Report PDF), or null for any other key shape.
+     */
+    public static String healthPdfPath(String key) {
+        if (key == null || !key.startsWith("day/")) return null;
+        String[] p = keyParts(key);
+        if (p == null || p[2] != null) return null;
+        if (!p[0].matches("^\\d{4}-\\d{2}-\\d{2}$") || !p[1].matches("^[a-z0-9_-]{1,64}$")) return null;
+        return "/api/reports/health/" + p[0] + "/" + p[1] + "/export/pdf";
+    }
+
+    /**
+     * PB-336: download name for the Health PDF. The server's Content-Disposition
+     * filename when it is a plain "*.pdf" name, else Health-Report-<date>.pdf.
+     */
+    public static String healthPdfName(String contentDisposition, String key) {
+        if (contentDisposition != null) {
+            int i = contentDisposition.indexOf("filename=");
+            if (i >= 0) {
+                String fn = contentDisposition.substring(i + 9).replace("\"", "").trim();
+                int semi = fn.indexOf(';');
+                if (semi > 0) fn = fn.substring(0, semi).trim();
+                if (fn.matches("^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\\.pdf$")) return fn;
+            }
+        }
+        String[] p = keyParts(key);
+        String date = p != null && p[0].matches("^\\d{4}-\\d{2}-\\d{2}$") ? p[0] : null;
+        return date != null ? "Health-Report-" + date + ".pdf" : "Health-Report.pdf";
+    }
+
     /** .../comments/<id>/resolve, or null when the id is not a server comment id. */
     public static String resolvePath(String lane, String key, String id) {
         String base = path(lane, key);

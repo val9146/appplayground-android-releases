@@ -682,6 +682,48 @@ public final class ReportRenderers {
     // ---- 3. HEALTH SUMMARY --------------------------------------------------
 
     public static void renderHealth(Context ctx, LinearLayout root, Models.ReportRow row, boolean wide) {
+        renderHealth(ctx, root, row, wide, null);
+    }
+
+    /**
+     * PB-336 v2.6.10: "Today at a glance" header card with a prominent "Export PDF"
+     * button (Health day/ reports only). The button downloads the server-rendered
+     * Health Report PDF and opens the share sheet (MainActivity.exportHealthPdf).
+     */
+    public static View buildHealthExportCard(Context ctx, Models.ReportRow row, boolean wide, final Runnable onExportPdf) {
+        JSONObject x = row.data != null ? row.data : new JSONObject();
+        JSONObject h = x.optJSONObject("header");
+        String upd = h != null ? h.optString("last_updated", "") : "";
+        if (upd.isEmpty()) upd = x.optString("last_updated", "");
+        LinearLayout card = ReportKit.section(ctx, "HEALTH SUMMARY", "Today at a glance", null);
+        TextView note = ReportKit.muted(ctx, !upd.isEmpty() ? "Updated " + upd : "Your health report as a PDF");
+        TextView btn = ReportKit.text(ctx, "Export PDF", 15, android.graphics.Color.WHITE, true);
+        btn.setGravity(android.view.Gravity.CENTER);
+        btn.setSingleLine(true);
+        btn.setBackground(UiKit.rippleCard(ctx, ReportKit.BLUE, ReportKit.BLUE, 12));
+        btn.setPadding(UiKit.dp(ctx, 18), UiKit.dp(ctx, 10), UiKit.dp(ctx, 18), UiKit.dp(ctx, 10));
+        btn.setMinHeight(UiKit.dp(ctx, 46));
+        btn.setClickable(true);
+        btn.setFocusable(true);
+        btn.setContentDescription("Export PDF of this Health report");
+        btn.setTag("health_export_pdf");
+        btn.setOnClickListener(v -> { if (onExportPdf != null) onExportPdf.run(); });
+        if (wide) {
+            LinearLayout bar = ReportKit.hbox(ctx);
+            bar.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            bar.addView(note, ReportKit.weight(1f));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.leftMargin = UiKit.dp(ctx, 12);
+            bar.addView(btn, lp);
+            card.addView(bar, ReportKit.top(ctx, 8));
+        } else {
+            card.addView(note, ReportKit.top(ctx, 6));
+            card.addView(btn, ReportKit.top(ctx, 10));
+        }
+        return card;
+    }
+
+    public static void renderHealth(Context ctx, LinearLayout root, Models.ReportRow row, boolean wide, Runnable onExportPdf) {
         // PB-289 v2.6.2: United-style KPI cards, life expectancy card, sources drawer,
         // charts and clean tables. Weight / steps / sleep are units, never currency.
         JSONObject x = row.data != null ? row.data : new JSONObject();
@@ -689,6 +731,9 @@ public final class ReportRenderers {
         ReportKit.LaneState ls = ReportKit.state("health", row);
         Object srcRaw = h != null && h.has("sources_checked") ? h.opt("sources_checked") : x.opt("sources_checked");
         List<HealthSources.Source> sources = HealthSources.parse(srcRaw);
+
+        if (onExportPdf != null && row.metrics == null && Comments.healthPdfPath(row.key) != null)
+            ReportKit.add(ctx, root, buildHealthExportCard(ctx, row, wide, onExportPdf));
 
         ReportKit.add(ctx, root, ReportKit.kpiGrid(ctx, ReportDesign.healthKpis(x), wide));
 

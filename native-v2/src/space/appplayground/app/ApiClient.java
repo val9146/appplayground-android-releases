@@ -43,10 +43,16 @@ public final class ApiClient {
         public final Uri uri;
         public final String displayName;
         public final long bytes;
+        /** PB-336: name of the private cache copy served by ShareFileProvider (Health PDF), else null. */
+        public final String shareName;
         public PdfResult(Uri uri, String displayName, long bytes) {
+            this(uri, displayName, bytes, null);
+        }
+        public PdfResult(Uri uri, String displayName, long bytes, String shareName) {
             this.uri = uri;
             this.displayName = displayName;
             this.bytes = bytes;
+            this.shareName = shareName;
         }
     }
 
@@ -613,6 +619,100 @@ public final class ApiClient {
                     }
                 }
                 return new PdfResult(Uri.fromFile(f), fileName, total);
+            }
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    /**
+     * PB-336 v2.6.10: streams the designed Health Report PDF
+     * (/api/reports/health/<date>/<type>/export/pdf, owner session cookie) to
+     * Downloads with the same MediaStore pattern as the Friday PDF. Only Health
+     * day/ report keys are accepted (Comments.healthPdfPath).
+     */
+    public PdfResult downloadHealthPdf(Context ctx, String key) throws IOException {
+        String path = Comments.healthPdfPath(key);
+        if (path == null) throw new ApiException(400, "This Health report cannot be exported.");
+        String cookie = store.getCookie();
+        if (cookie == null) throw new ApiException(401, "Sign in required");
+        URL url = new URL(Models.ORIGIN + path);
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        try {
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(60000);
+            conn.setUseCaches(false);
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestProperty("Cookie", Models.COOKIE_NAME + "=" + cookie);
+            conn.setRequestProperty("Accept", "application/pdf");
+            int code = conn.getResponseCode();
+            if (code == 401) {
+                store.clear();
+                throw new ApiException(401, "Session expired");
+            }
+            if (code == 404) throw new ApiException(404, "This Health report is no longer available.");
+            if (code < 200 || code >= 300) throw new ApiException(code, "Could not export the Health PDF (HTTP " + code + ").");
+            String type = conn.getContentType();
+            if (type == null || !type.toLowerCase(java.util.Locale.ROOT).startsWith("application/pdf"))
+                throw new ApiException(502, "The server did not return a PDF.");
+            String fileName = Comments.healthPdfName(conn.getHeaderField("Content-Disposition"), key);
+            String shareName = ShareFileProvider.validName(fileName) ? fileName : "Health-Report.pdf";
+            // 1) Private cache copy (served to the share sheet by ShareFileProvider).
+            File shared = ShareFileProvider.file(ctx, shareName);
+            File part = new File(shared.getParentFile(), shareName + ".part");
+            long total = 0;
+            try (InputStream in = conn.getInputStream(); OutputStream out = new FileOutputStream(part)) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) >= 0) {
+                    out.write(buf, 0, n);
+                    total += n;
+                }
+            } catch (IOException e) {
+                part.delete();
+                throw e;
+            }
+            if (shared.exists() && !shared.delete()) throw new IOException("Could not replace the previous export.");
+            if (!part.renameTo(shared)) throw new IOException("Could not save the export.");
+            // 2) Downloads copy (MediaStore on Android 10+, like the Friday PDF).
+            if (Build.VERSION.SDK_INT >= 29) {
+                ContentResolver cr = ctx.getContentResolver();
+                ContentValues cv = new ContentValues();
+                cv.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+                cv.put(MediaStore.Downloads.MIME_TYPE, "application/pdf");
+                cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                cv.put(MediaStore.Downloads.IS_PENDING, 1);
+                Uri uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                if (uri == null) throw new IOException("Could not create download entry.");
+                try (InputStream in = new java.io.FileInputStream(shared); OutputStream out = cr.openOutputStream(uri)) {
+                    if (out == null) throw new IOException("Could not open output stream.");
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) >= 0) out.write(buf, 0, n);
+                } catch (IOException e) {
+                    try { cr.delete(uri, null, null); } catch (Exception ignored) {}
+                    throw e;
+                }
+                ContentValues done = new ContentValues();
+                done.put(MediaStore.Downloads.IS_PENDING, 0);
+                cr.update(uri, done, null, null);
+                // MediaStore may rename on a clash ("... (1).pdf"): report the real name.
+                String saved = fileName;
+                try (android.database.Cursor c = cr.query(uri, new String[]{MediaStore.Downloads.DISPLAY_NAME}, null, null, null)) {
+                    if (c != null && c.moveToFirst() && c.getString(0) != null) saved = c.getString(0);
+                } catch (Exception ignored) {}
+                return new PdfResult(uri, saved, total, shareName);
+            } else {
+                File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                if (!dir.exists()) dir.mkdirs();
+                File f = new File(dir, fileName);
+                try (InputStream in = new java.io.FileInputStream(shared); OutputStream out = new FileOutputStream(f)) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) >= 0) out.write(buf, 0, n);
+                }
+                return new PdfResult(Uri.fromFile(f), fileName, total, shareName);
             }
         } finally {
             conn.disconnect();

@@ -1922,7 +1922,8 @@ public class MainActivity extends Activity {
                         }, returnHost);
                 break;
             case "health":
-                ReportRenderers.renderHealth(this, body, selectedRow, wide);
+                final Models.ReportRow healthRow = selectedRow;
+                ReportRenderers.renderHealth(this, body, selectedRow, wide, () -> exportHealthPdf(healthRow));
                 break;
             case "claims":
                 if (Models.isClaimsV2(selectedRow)) {
@@ -3106,6 +3107,78 @@ public class MainActivity extends Activity {
                 ui.post(() -> toast("PDF download failed."));
             }
         });
+    }
+
+    /**
+     * PB-336 v2.6.10: Export PDF on the Health report. Downloads the server-rendered
+     * Health Report PDF with the session cookie, saves it to Downloads (MediaStore)
+     * and opens the share sheet (ACTION_SEND, content Uri, application/pdf). If
+     * nothing can share it, opens it in a PDF viewer; else a toast says where it is.
+     */
+    private boolean healthExportBusy = false;
+
+    private void exportHealthPdf(final Models.ReportRow row) {
+        if (row == null || healthExportBusy) return;
+        healthExportBusy = true;
+        toast("Preparing Health PDF\u2026");
+        bg.execute(() -> {
+            try {
+                ApiClient.PdfResult res = api.downloadHealthPdf(this, row.key);
+                ui.post(() -> {
+                    healthExportBusy = false;
+                    shareHealthPdf(res);
+                });
+            } catch (ApiClient.ApiException e) {
+                ui.post(() -> {
+                    healthExportBusy = false;
+                    if (e.status == 401) forceSignOutLocal();
+                    else toast(e.getMessage());
+                });
+            } catch (Exception e) {
+                ui.post(() -> {
+                    healthExportBusy = false;
+                    toast("Health PDF export failed. Check your connection and try again.");
+                });
+            }
+        });
+    }
+
+    private void shareHealthPdf(ApiClient.PdfResult res) {
+        String where = "Downloads/" + res.displayName;
+        // Share the private cache copy through ShareFileProvider (real file name and
+        // size for the share sheet and the receiving app); fall back to the
+        // Downloads (MediaStore) Uri.
+        Uri shareUri = res.shareName != null && ShareFileProvider.file(this, res.shareName).isFile()
+                ? ShareFileProvider.contentUri(res.shareName)
+                : ("content".equals(res.uri.getScheme()) ? res.uri : null);
+        if (shareUri != null) {
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("application/pdf");
+            send.putExtra(Intent.EXTRA_STREAM, shareUri);
+            send.putExtra(Intent.EXTRA_SUBJECT, (res.shareName != null ? res.shareName : res.displayName).replace(".pdf", "").replace('-', ' '));
+            send.setClipData(android.content.ClipData.newRawUri(res.shareName != null ? res.shareName : res.displayName, shareUri));
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            Intent chooser = Intent.createChooser(send, "Share Health Report");
+            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            try {
+                startActivity(chooser);
+                toast("Saved to " + where);
+                return;
+            } catch (ActivityNotFoundException | SecurityException ignored) {
+                // fall through to open / toast
+            }
+            Intent view = new Intent(Intent.ACTION_VIEW);
+            view.setDataAndType(shareUri, "application/pdf");
+            view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            try {
+                startActivity(view);
+                toast("Saved to " + where);
+                return;
+            } catch (ActivityNotFoundException | SecurityException ignored) {
+                // fall through to toast
+            }
+        }
+        Toast.makeText(this, "Health PDF saved to " + where, Toast.LENGTH_LONG).show();
     }
 
     // ---- Refresh & Deep Links -----------------------------------------------

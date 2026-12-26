@@ -27,6 +27,7 @@ public class CommentsTest {
     public static void main(String[] args) throws Exception {
         foldColumns();
         paths();
+        healthPdf();
         parsing();
         botNames();
         times();
@@ -81,6 +82,44 @@ public class CommentsTest {
     }
 
     // ---- API path building ---------------------------------------------------------------------
+
+    // PB-336 v2.6.10: Health "Export PDF" path, filename and wiring.
+    static void healthPdf() throws Exception {
+        eq("hpdf.path", "/api/reports/health/2026-12-25/dashboard/export/pdf", Comments.healthPdfPath("day/2026-12-25/dashboard"));
+        eq("hpdf.rolling", null, Comments.healthPdfPath("rolling/2026-11-01/dashboard"));
+        eq("hpdf.month", null, Comments.healthPdfPath("month/2026-11/dashboard"));
+        eq("hpdf.trip", null, Comments.healthPdfPath("day/2026-12-25/dashboard/T1"));
+        eq("hpdf.baddate", null, Comments.healthPdfPath("day/12-25-2026/dashboard"));
+        eq("hpdf.badtype", null, Comments.healthPdfPath("day/2026-12-25/a?b"));
+        eq("hpdf.traversal", null, Comments.healthPdfPath("day/2026-12-25/.."));
+        eq("hpdf.null", null, Comments.healthPdfPath(null));
+        eq("hpdf.name.server", "Health-Report-2026-12-25.pdf", Comments.healthPdfName("attachment; filename=\"Health-Report-2026-12-25.pdf\"", "day/2026-12-25/dashboard"));
+        eq("hpdf.name.evil", "Health-Report-2026-12-25.pdf", Comments.healthPdfName("attachment; filename=\"../../x.pdf\"", "day/2026-12-25/dashboard"));
+        eq("hpdf.name.notpdf", "Health-Report-2026-12-25.pdf", Comments.healthPdfName("attachment; filename=\"a.exe\"", "day/2026-12-25/dashboard"));
+        eq("hpdf.name.none", "Health-Report-2026-12-25.pdf", Comments.healthPdfName(null, "day/2026-12-25/dashboard"));
+        eq("hpdf.name.nokey", "Health-Report.pdf", Comments.healthPdfName(null, "bogus"));
+        // Wiring: Health screen button -> exportHealthPdf -> MediaStore save -> ACTION_SEND share sheet.
+        String main = read("src/space/appplayground/app/MainActivity.java");
+        String rr = read("src/space/appplayground/app/ReportRenderers.java");
+        String api = read("src/space/appplayground/app/ApiClient.java");
+        ok("hpdf.wire.render", main.contains("renderHealth(this, body, selectedRow, wide, () -> exportHealthPdf(healthRow))"));
+        ok("hpdf.wire.label", rr.contains("\"Export PDF\"") && rr.contains("buildHealthExportCard(ctx, row, wide, onExportPdf)"));
+        ok("hpdf.wire.daily.only", rr.contains("row.metrics == null && Comments.healthPdfPath(row.key) != null"));
+        ok("hpdf.wire.send", main.contains("new Intent(Intent.ACTION_SEND)") && main.contains("send.setType(\"application/pdf\")")
+                && main.contains("Intent.EXTRA_STREAM, shareUri") && main.contains("FLAG_GRANT_READ_URI_PERMISSION"));
+        ok("hpdf.wire.fallback", main.contains("Intent view = new Intent(Intent.ACTION_VIEW);") && main.contains("\"Health PDF saved to \" + where"));
+        ok("hpdf.wire.mediastore", api.contains("public PdfResult downloadHealthPdf(Context ctx, String key)")
+                && api.contains("Comments.healthPdfPath(key)") && api.contains("MediaStore.Downloads.EXTERNAL_CONTENT_URI"));
+        String prov = read("src/space/appplayground/app/ShareFileProvider.java");
+        String mf = read("AndroidManifest.xml");
+        ok("hpdf.provider.manifest", mf.contains("android:name=\"space.appplayground.app.ShareFileProvider\"")
+                && mf.contains("android:authorities=\"space.appplayground.app.shareprovider\""));
+        String provBlock = mf.substring(mf.indexOf("ShareFileProvider"), mf.indexOf("/>", mf.indexOf("ShareFileProvider")));
+        ok("hpdf.provider.private", provBlock.contains("android:exported=\"false\"") && provBlock.contains("android:grantUriPermissions=\"true\""));
+        ok("hpdf.provider.readonly", prov.contains("Read-only provider") && prov.contains("OpenableColumns.DISPLAY_NAME") && prov.contains("validName(seg.get(1))"));
+        ok("hpdf.share.provider", main.contains("ShareFileProvider.contentUri(res.shareName)"));
+        ok("hpdf.wire.cookie", api.substring(api.indexOf("downloadHealthPdf")).contains("Models.COOKIE_NAME + \"=\" + cookie"));
+    }
 
     static void paths() {
         eq("path.day", "/api/reports/united/2026-12-23/holding_pay/comments",
