@@ -1527,6 +1527,16 @@ public final class ReportRenderers {
         return segmentToggle(ctx, side, "Active", activeN, "Archived", archivedN, "claim", actions::onClaimsSide);
     }
 
+    /**
+     * PB-338: Website Analytics "This week (n)" / "Archive (n)" toggle. The same
+     * animated claims slider (segmentToggle); the rep screen keeps its own side
+     * ("active" = This week, "archived" = Archive) in MainActivity.repSide.
+     */
+    public static View repSegment(final Context ctx, final String side, int weekN, int archiveN,
+                                  final SideListener listener) {
+        return segmentToggle(ctx, side, "This week", weekN, "Archive", archiveN, "row", listener);
+    }
+
     /** Picks a side ("active" / "archived"). */
     public interface SideListener {
         void onSide(String side);

@@ -33,11 +33,12 @@ public final class Models {
     /**
      * Display order only. Lanes listed here are shown ONLY when the server's
      * /api/lanes returns them ("settlements" = PB-272 Class Action Settlements,
-     * Robo 2; "travel" = PB-281 Travel Reports, Travel Bot). Any other unknown
+     * Robo 2; "travel" = PB-281 Travel Reports, Travel Bot; "rep" = PB-334
+     * Website Analytics, Rep Bot). Any other unknown
      * server lane is appended after these.
      */
     public static final List<String> LANE_DISPLAY_ORDER = Arrays.asList(
-            "stock", "returns", "cards", "health", "united", "claims", "settlements", "privacy", "usage", "travel");
+            "stock", "returns", "cards", "health", "united", "claims", "settlements", "privacy", "usage", "travel", "rep");
 
     /** All server lanes (no cap), in display order, unknown lanes appended in server order. */
     public static List<String> orderLanes(List<String> server) {
@@ -1076,6 +1077,7 @@ public final class Models {
             case "usage": return "Usage";
             case "settlements": return "Class Action Settlements";
             case "travel": return "Travel Reports";
+            case "rep": return "Website Analytics";
             default: return humanLabel(id);
         }
     }
@@ -1093,6 +1095,7 @@ public final class Models {
             case "usage": return "Usage";
             case "settlements": return "Settlements";
             case "travel": return "Travel";
+            case "rep": return "Analytics";
             default: return humanLabel(id);
         }
     }
@@ -1110,8 +1113,19 @@ public final class Models {
             case "usage": return "Weekly limits & bots";
             case "settlements": return "Robo 2";
             case "travel": return "Travel Bot";
+            case "rep": return "Rep Bot";
             default: return "Report lane";
         }
+    }
+
+    /**
+     * PB-338: eyebrow after "LIVING PAGE · " in the report header. Lane "rep" reads
+     * "Website analytics" (shown uppercase, like the web); every other lane keeps
+     * its lane subtitle exactly as before.
+     */
+    public static String laneEyebrow(String id) {
+        if ("rep".equals(id)) return "Website analytics";
+        return laneSubtitle(id);
     }
 
     public static String humanLabel(String key) {

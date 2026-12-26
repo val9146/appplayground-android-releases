@@ -285,7 +285,7 @@ public final class ReportKit {
         LinearLayout row = hbox(ctx);
         row.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout brand = vbox(ctx);
-        brand.addView(eyebrow(ctx, "LIVING PAGE · " + Models.laneSubtitle(lane)));
+        brand.addView(eyebrow(ctx, "LIVING PAGE · " + Models.laneEyebrow(lane)));
         TextView h = text(ctx, Models.laneTitle(lane), 21, NAVY, true);
         h.setPadding(0, dp(ctx, 2), 0, 0);
         brand.addView(h);

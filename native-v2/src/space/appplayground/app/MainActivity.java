@@ -149,6 +149,8 @@ public class MainActivity extends Activity {
     // details, and the Undo banner.
     private Map<String, String> settleStates = new HashMap<>();
     private String settleSide = Models.SIDE_ACTIVE;
+    /** PB-338: Website Analytics "This week" (active) / "Archive" (archived) toggle; own state, not claimsSide / settleSide. */
+    private String repSide = Models.SIDE_ACTIVE;
     private int settleBusy = 0;
     private final Set<String> settleOpenNotes = new java.util.HashSet<>();
     private boolean settleDetailsOpen = false;
@@ -1987,6 +1989,17 @@ public class MainActivity extends Activity {
             case "privacy":
                 // PB-289 v2.6.2: dedicated Privacy Scrubber screen (KPIs, summary, tables).
                 ReportRenderers.renderPrivacy(this, body, selectedRow, wide);
+                break;
+            case "rep":
+                if (RepModel.isRep(selectedRow)) {
+                    // PB-338 v2.6.11: Website Analytics in the native Claims & Payouts layout.
+                    RepReport.render(this, body, rows, selectedRow, wide, repSide, side -> {
+                        repSide = Models.SIDE_ARCHIVED.equals(side) ? Models.SIDE_ARCHIVED : Models.SIDE_ACTIVE;
+                        rerenderDetailKeepScroll();
+                    });
+                } else {
+                    ReportRenderers.renderGeneric(this, body, laneId, selectedRow, wide);
+                }
                 break;
             default:
                 ReportRenderers.renderGeneric(this, body, laneId, selectedRow, wide);
