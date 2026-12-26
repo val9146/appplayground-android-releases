@@ -1291,7 +1291,18 @@ public final class ReportRenderers {
         cfg.groupInfo = rs -> LedgerModel.claimsGroupInfo(rs, archived);
         cfg.filterKey = anyStatus ? "status" : null;
         cfg.tooltip = (i, r) -> ReportDesign.blank(r.opt("status")) ? null : lgStr(r.opt("status"));
-        final int cap = wide ? LedgerModel.CAP : LedgerModel.CLAIMS_COVER_CAP;
+        // PB-314b v2.6.9: readable columns. Claim type and the FULL status wrap instead of
+        // being cut; columns that are empty for most rows of this list (flight, paid date)
+        // and money columns with no amount at all are left out of the row (they stay in
+        // the tap-to-expand row) and their width goes to Type and Status. Notes show as a
+        // two-line preview only when they get a readable width, else only when expanded.
+        // (Short pill labels, LedgerModel.CLAIMS_COVER_CAP, are no longer used in rows.)
+        final List<JSONObject> rowsAll = new ArrayList<>();
+        for (Models.ClaimRow c : list) rowsAll.add(c.row);
+        final boolean showFlight = !LedgerModel.mostlyEmpty(rowsAll, "flight");
+        final boolean showPaidDate = !LedgerModel.mostlyEmpty(rowsAll, "paid_date");
+        final boolean showClaimed = LedgerModel.anyAmount(rowsAll, "amount_claimed");
+        final boolean showPaid = LedgerModel.anyAmount(rowsAll, "amount_paid");
 
         cfg.cols.add(new LedgerList.Col("flight_date", "Date").date()
                 .fixed((i, r) -> LedgerModel.shortDay(LedgerModel.claimDateValue(r)), false, 110)
@@ -1299,32 +1310,50 @@ public final class ReportRenderers {
                         LedgerList.CELL_FG, false, false))
                 .sort(r -> LedgerModel.sortValue(LedgerModel.claimDateValue(r), false)));
         if (wide) {
-            cfg.cols.add(lgTextCol(ctx, "flight", "Flight", 0.8f, LedgerList.CELL_FG, false).drop(2));
-            cfg.cols.add(lgTextCol(ctx, "claim_type", "Type", 1f, ReportKit.NAVY, true));
-            cfg.cols.add(lgTextCol(ctx, "pairing_or_report", "Pairing", 0.8f, LedgerList.CELL_FG, false).drop(4));
-        }
-        LedgerList.Col sc = new LedgerList.Col("status", "Status")
-                .cell((i, r) -> LedgerList.pillCell(ctx, LedgerModel.pillLabel(r.opt("status"), cap), lgStr(r.opt("status")), wide))
-                .sort(r -> LedgerModel.sortValue(r.opt("status"), false));
-        if (wide) sc.pill((i, r) -> LedgerModel.pillLabel(r.opt("status"), cap), 230);
-        else sc.flex(1f);
-        cfg.cols.add(sc);
-        if (wide && avail >= 900) cfg.cols.add(lgTextCol(ctx, "confirmation", "Conf.", 0.8f, LedgerList.CELL_FG, false).drop(5));
-        if (wide) {
-            cfg.cols.add(new LedgerList.Col("paid_date", "Paid date").date().drop(3)
-                    .fixed((i, r) -> LedgerModel.shortDay(r.opt("paid_date")), false, 110)
-                    .cell((i, r) -> LedgerList.cellText(ctx, LedgerModel.shortDay(r.opt("paid_date")), LedgerList.CELL_FG, false, false))
-                    .sort(r -> LedgerModel.sortValue(r.opt("paid_date"), false)));
+            if (showFlight) cfg.cols.add(new LedgerList.Col("flight", "Flight").flex(0.75f).min(70).drop(2)
+                    .cell((i, r) -> LedgerList.wrapText(ctx, lgCell(r.opt("flight")), LedgerList.TYPE_SP, LedgerList.CELL_FG, false, 0))
+                    .sort(r -> LedgerModel.sortValue(r.opt("flight"), false)));
+            cfg.cols.add(new LedgerList.Col("claim_type", "Type").flex(1.1f).min(96)
+                    .cell((i, r) -> LedgerList.wrapText(ctx, lgCell(r.opt("claim_type")), LedgerList.TYPE_SP, ReportKit.NAVY, true, 0))
+                    .sort(r -> LedgerModel.sortValue(r.opt("claim_type"), false)));
+            cfg.cols.add(new LedgerList.Col("status", "Status").flex(1.7f).min(140)
+                    .cell((i, r) -> LedgerList.pillCell(ctx, lgStr(r.opt("status")), lgStr(r.opt("status")), wide, true))
+                    .sort(r -> LedgerModel.sortValue(r.opt("status"), false)));
+            if (avail >= 900) {
+                cfg.cols.add(new LedgerList.Col("pairing_or_report", "Pairing").flex(0.8f).min(90).drop(5)
+                        .cell((i, r) -> LedgerList.wrapText(ctx, lgCell(r.opt("pairing_or_report")), LedgerList.NOTE_SP, LedgerList.CELL_FG, false, 2))
+                        .sort(r -> LedgerModel.sortValue(r.opt("pairing_or_report"), false)));
+                if (!LedgerModel.mostlyEmpty(rowsAll, "confirmation"))
+                    cfg.cols.add(new LedgerList.Col("confirmation", "Conf.").flex(0.8f).min(90).drop(6)
+                            .cell((i, r) -> LedgerList.wrapText(ctx, lgCell(r.opt("confirmation")), LedgerList.NOTE_SP, LedgerList.CELL_FG, false, 2))
+                            .sort(r -> LedgerModel.sortValue(r.opt("confirmation"), false)));
+            }
+            if (showPaidDate) {
+                cfg.cols.add(new LedgerList.Col("paid_date", "Paid date").date().drop(3)
+                        .fixed((i, r) -> LedgerModel.shortDay(r.opt("paid_date")), false, 110)
+                        .cell((i, r) -> LedgerList.cellText(ctx, LedgerModel.shortDay(r.opt("paid_date")), LedgerList.CELL_FG, false, false))
+                        .sort(r -> LedgerModel.sortValue(r.opt("paid_date"), false)));
+            }
+        } else {
+            // Cover: claim type over the full status in one stacked cell (two sortable header parts).
+            cfg.cols.add(new LedgerList.Col("claim_type", "Type").flex(1f)
+                    .cell((i, r) -> claimTypeStatus(ctx, r, wide))
+                    .sort(r -> LedgerModel.sortValue(r.opt("claim_type"), false))
+                    .sub("status", "Status", r -> LedgerModel.sortValue(r.opt("status"), false)));
         }
         for (final String mk : new String[]{"amount_claimed", "amount_paid"}) {
             boolean claimed = "amount_claimed".equals(mk);
-            if (!wide && claimed == archived) continue;  // cover: Claimed (Active) or Paid (Archived)
+            if (claimed ? !showClaimed : !showPaid) continue;
+            // cover: Claimed (Active) or Paid (Archived); the other one when that one has no amounts
+            if (!wide && claimed == archived && (claimed ? showPaid : showClaimed)) continue;
             cfg.cols.add(new LedgerList.Col(mk, claimed ? "Claimed" : "Paid").num()
                     .fixed((i, r) -> ReportDesign.money(r.opt(mk)), true, 140)
                     .cell((i, r) -> LedgerList.moneyCell(ctx, ReportDesign.money(r.opt(mk))))
                     .sort(r -> LedgerModel.sortValue(r.opt(mk), true)));
         }
-        if (wide) cfg.cols.add(lgTextCol(ctx, "notes", "Notes", 1.5f, ReportKit.MUT, false).drop(1));
+        if (wide) cfg.cols.add(new LedgerList.Col("notes", "Notes").flex(1.4f).min(170).drop(4)
+                .cell((i, r) -> LedgerList.wrapText(ctx, lgCell(r.opt("notes")), LedgerList.NOTE_SP, ReportKit.MUT, false, 2))
+                .sort(r -> LedgerModel.sortValue(r.opt("notes"), false)));
 
         if (dir != null && anyFp) {
             final boolean withText = wide && avail >= 900;
@@ -1342,6 +1371,21 @@ public final class ReportRenderers {
         };
         cfg.detail = (i, r) -> claimDetail(ctx, r, wide);
         return cfg;
+    }
+
+    /** Cover-screen claims cell: bold claim type (wraps) over the full status pill (wraps). */
+    private static View claimTypeStatus(Context ctx, JSONObject r, boolean wide) {
+        LinearLayout b = ReportKit.vbox(ctx);
+        b.setGravity(Gravity.CENTER_VERTICAL);
+        String type = lgCell(r.opt("claim_type"));
+        String status = lgStr(r.opt("status"));
+        b.addView(LedgerList.wrapText(ctx, type, LedgerList.TYPE_SP, ReportKit.NAVY, true, 0), UiKit.matchWrap(0));
+        if (!status.isEmpty()) {
+            View pill = LedgerList.pillCell(ctx, status, status, wide, true);
+            b.addView(pill, UiKit.matchWrap(UiKit.dp(ctx, 3)));
+        }
+        b.setContentDescription(type + (status.isEmpty() ? "" : ". Status: " + status));
+        return b;
     }
 
     /** Compact Archive / Restore control at the end of a claim row (same call, busy and disabled states). */
@@ -1865,19 +1909,23 @@ public final class ReportRenderers {
         cfg.tooltip = (i, r) -> ReportDesign.blank(r.opt("status")) ? null : lgStr(r.opt("status"));
         final int cap = wide ? LedgerModel.CAP : LedgerModel.SETTLE_COVER_CAP;
 
-        cfg.cols.add(new LedgerList.Col("case_name", "Case").flex(wide ? 2f : 1f)
-                .cell((i, r) -> {
-                    String who = r.opt("claimant") instanceof String ? ((String) r.opt("claimant")).trim() : "";
-                    return LedgerList.caseCell(ctx, DisplayText.cleanString(nameOr(r)),
-                            showWho[i] && !who.isEmpty() ? DisplayText.cleanString(who) : null, list.get(i).section);
-                })
-                .sort(r -> LedgerModel.sortValue(Models.settleName(r), false)));
-        cfg.cols.add(new LedgerList.Col("status", "Status")
-                .pill((i, r) -> LedgerModel.pillLabel(r.opt("status"), cap), wide ? 230 : (int) (avail * 0.46f))
-                .cell((i, r) -> LedgerList.pillCell(ctx, LedgerModel.pillLabel(r.opt("status"), cap), lgStr(r.opt("status")), wide))
-                .sort(r -> LedgerModel.sortValue(r.opt("status"), false)));
+        // PB-314b v2.6.9: readable columns. The case name wraps (never cut). Estimated and
+        // Paid are merged into one Amount column (paid, else the estimate, labelled), shown
+        // when any row has an amount. Filed (and Payout / Claim ID on very wide screens) is
+        // left out when empty for most rows; notes show as a two-line preview only when they
+        // get a readable width. Everything left out is in the tap-to-expand row. On the cover
+        // screen the status pill, deadline and amount sit under the case name.
+        final boolean showFiled = !LedgerModel.mostlyEmpty(rows, "date_filed");
+        final boolean showAmount = LedgerModel.anyAmount(rows, "estimated_amount", "paid_amount");
         if (wide) {
-            cfg.cols.add(new LedgerList.Col("deadline", "Deadline").date().drop(3)
+            cfg.cols.add(new LedgerList.Col("case_name", "Case").flex(2f).min(170)
+                    .cell((i, r) -> settleCaseCell(ctx, list.get(i), showWho[i]))
+                    .sort(r -> LedgerModel.sortValue(Models.settleName(r), false)));
+            cfg.cols.add(new LedgerList.Col("status", "Status")
+                    .pill((i, r) -> LedgerModel.pillLabel(r.opt("status"), cap), 230)
+                    .cell((i, r) -> LedgerList.pillCell(ctx, LedgerModel.pillLabel(r.opt("status"), cap), lgStr(r.opt("status")), wide))
+                    .sort(r -> LedgerModel.sortValue(r.opt("status"), false)));
+            cfg.cols.add(new LedgerList.Col("deadline", "Deadline").date().drop(2)
                     .fixed((i, r) -> LedgerModel.listDay(r.opt("deadline"), st.today), true, 130)
                     .cell((i, r) -> {
                         boolean soon = LedgerModel.settleSoon(r.opt("deadline"), st.today);
@@ -1885,22 +1933,45 @@ public final class ReportRenderers {
                                 soon ? LedgerList.SOON_FG : LedgerList.CELL_FG, soon, false);
                     })
                     .sort(r -> LedgerModel.sortValue(r.opt("deadline"), false)));
-            cfg.cols.add(new LedgerList.Col("date_filed", "Filed").date().drop(4)
+            if (showFiled) cfg.cols.add(new LedgerList.Col("date_filed", "Filed").date().drop(3)
                     .fixed((i, r) -> LedgerModel.listDay(r.opt("date_filed"), st.today), false, 130)
                     .cell((i, r) -> LedgerList.cellText(ctx, LedgerModel.listDay(r.opt("date_filed"), st.today),
                             LedgerList.CELL_FG, false, false))
                     .sort(r -> LedgerModel.sortValue(r.opt("date_filed"), false)));
-            for (final String mk : new String[]{"estimated_amount", "paid_amount"}) {
-                cfg.cols.add(new LedgerList.Col(mk, "estimated_amount".equals(mk) ? "Estimated" : "Paid").num()
-                        .fixed((i, r) -> settleMoney(r.opt(mk), mk), true, 150)
-                        .cell((i, r) -> LedgerList.moneyCell(ctx, settleMoney(r.opt(mk), mk)))
-                        .sort(r -> LedgerModel.sortValue(r.opt(mk), true)));
-            }
+            if (showAmount) cfg.cols.add(new LedgerList.Col("amount", "Amount").num()
+                    .fixed((i, r) -> {
+                        LedgerModel.Amount a = LedgerModel.settleAmount(r);
+                        String v = a.value == null ? ReportDesign.DASH : Models.fmtUsd(a.value);
+                        return a.label().length() > v.length() ? a.label() : v;
+                    }, true, 150)
+                    .cell((i, r) -> settleAmountCell(ctx, r))
+                    .sort(r -> LedgerModel.settleAmount(r).value));
             if (avail >= 900) {
-                cfg.cols.add(lgTextCol(ctx, "payout_method", "Payout", 0.8f, LedgerList.CELL_FG, false).drop(6));
-                cfg.cols.add(lgTextCol(ctx, "confirmation_id", "Claim ID", 0.9f, LedgerList.CELL_FG, false).drop(5));
+                if (!LedgerModel.mostlyEmpty(rows, "payout_method"))
+                    cfg.cols.add(new LedgerList.Col("payout_method", "Payout").flex(0.8f).min(80).drop(6)
+                            .cell((i, r) -> LedgerList.wrapText(ctx, lgCell(r.opt("payout_method")), LedgerList.NOTE_SP, LedgerList.CELL_FG, false, 2))
+                            .sort(r -> LedgerModel.sortValue(r.opt("payout_method"), false)));
+                if (!LedgerModel.mostlyEmpty(rows, "confirmation_id"))
+                    cfg.cols.add(new LedgerList.Col("confirmation_id", "Claim ID").flex(0.9f).min(90).drop(5)
+                            .cell((i, r) -> LedgerList.wrapText(ctx, lgCell(r.opt("confirmation_id")), LedgerList.NOTE_SP, LedgerList.CELL_FG, false, 2))
+                            .sort(r -> LedgerModel.sortValue(r.opt("confirmation_id"), false)));
             }
-            cfg.cols.add(lgTextCol(ctx, "notes", "Notes", 1.4f, ReportKit.MUT, false).drop(2));
+            cfg.cols.add(new LedgerList.Col("notes", "Notes").flex(1.4f).min(170).drop(4)
+                    .cell((i, r) -> LedgerList.wrapText(ctx, lgCell(r.opt("notes")), LedgerList.NOTE_SP, ReportKit.MUT, false, 2))
+                    .sort(r -> LedgerModel.sortValue(r.opt("notes"), false)));
+        } else {
+            cfg.cols.add(new LedgerList.Col("case_name", "Case").flex(1f)
+                    .cell((i, r) -> {
+                        LinearLayout b = ReportKit.vbox(ctx);
+                        View name = settleCaseCell(ctx, list.get(i), showWho[i]);
+                        b.addView(name, UiKit.matchWrap(0));
+                        b.addView(settleCoverMeta(ctx, r, cap, wide, st.today), UiKit.matchWrap(UiKit.dp(ctx, 4)));
+                        CharSequence cd = name.getContentDescription();
+                        b.setContentDescription((cd == null ? "" : cd) + ". Status: " + lgStr(r.opt("status")));
+                        return b;
+                    })
+                    .sort(r -> LedgerModel.sortValue(Models.settleName(r), false))
+                    .sub("status", "Status", r -> LedgerModel.sortValue(r.opt("status"), false)));
         }
 
         // Small buttons: the non-gesture alternative (and for accessibility)
@@ -1946,6 +2017,66 @@ public final class ReportRenderers {
         };
         cfg.detail = (i, r) -> settleDetail(ctx, list.get(i), showWho[i], st, wide);
         return LedgerList.build(ctx, rows, cfg, wide);
+    }
+
+    /** Case name (wraps, never cut) with the claimant (display rules) and section in small muted text. */
+    private static TextView settleCaseCell(Context ctx, Models.SettleItem it, boolean showWho) {
+        JSONObject r = it.row;
+        String who = r.opt("claimant") instanceof String ? ((String) r.opt("claimant")).trim() : "";
+        return LedgerList.caseCell(ctx, DisplayText.cleanString(nameOr(r)),
+                showWho && !who.isEmpty() ? DisplayText.cleanString(who) : null, it.section);
+    }
+
+    /** Merged settlement Amount cell: bold right-aligned amount, small "est" / "paid" label under it. */
+    private static View settleAmountCell(Context ctx, JSONObject r) {
+        LedgerModel.Amount a = LedgerModel.settleAmount(r);
+        if (a.value == null) return LedgerList.moneyCell(ctx, ReportDesign.DASH);
+        LinearLayout b = ReportKit.vbox(ctx);
+        b.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+        TextView v = LedgerList.moneyCell(ctx, Models.fmtUsd(a.value));
+        b.addView(v, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        TextView l = LedgerList.wrapText(ctx, a.label(), 10.5f, ReportKit.MUT2, false, 0);
+        l.setGravity(Gravity.END);
+        b.addView(l, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        b.setContentDescription(Models.fmtUsd(a.value) + " " + a.label());
+        return b;
+    }
+
+    /** Cover-screen line under the case name: status pill, then deadline and amount when present. */
+    private static View settleCoverMeta(Context ctx, JSONObject r, int cap, boolean wide, String today) {
+        LinearLayout h = ReportKit.hbox(ctx);
+        h.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        h.setBaselineAligned(false);
+        String status = lgStr(r.opt("status"));
+        if (!status.isEmpty()) h.addView(LedgerList.pillCell(ctx, LedgerModel.pillLabel(r.opt("status"), cap), status, wide),
+                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder();
+        if (!ReportDesign.blank(r.opt("deadline"))) {
+            boolean soon = LedgerModel.settleSoon(r.opt("deadline"), today);
+            int st = sb.length();
+            sb.append(LedgerModel.listDay(r.opt("deadline"), today));
+            sb.setSpan(new android.text.style.ForegroundColorSpan(soon ? LedgerList.SOON_FG : LedgerList.CELL_FG), st, sb.length(), 0);
+            if (soon) sb.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), st, sb.length(), 0);
+        }
+        LedgerModel.Amount a = LedgerModel.settleAmount(r);
+        if (a.value != null) {
+            if (sb.length() > 0) sb.append(LedgerModel.SEP);
+            int st = sb.length();
+            sb.append(Models.fmtUsd(a.value));
+            sb.setSpan(new android.text.style.ForegroundColorSpan(ReportKit.NAVY), st, sb.length(), 0);
+            sb.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), st, sb.length(), 0);
+            int s2 = sb.length();
+            sb.append(" ").append(a.label());
+            sb.setSpan(new android.text.style.ForegroundColorSpan(ReportKit.MUT2), s2, sb.length(), 0);
+        }
+        if (sb.length() > 0) {
+            TextView t = LedgerList.wrapText(ctx, "", 11.5f, LedgerList.CELL_FG, false, 0);
+            t.setText(sb);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.leftMargin = UiKit.dp(ctx, 8);
+            h.addView(t, lp);
+        }
+        return h;
     }
 
     /** Expanded settlement row: case, claimant (display rules), section, full status, every field, notes. */

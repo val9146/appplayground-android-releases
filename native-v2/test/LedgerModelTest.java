@@ -18,6 +18,8 @@ import java.util.Map;
  * filter pill labels, month grouping (flight date, else paid date, newest first, NO DATE
  * last), status grouping (urgency order, NO STATUS last), group totals, short dates,
  * deadline-soon, sorting, plus source guards for the native wiring.
+ * PB-314b v2.6.9: placeholder values, the mostly-empty column rule, the merged settlement
+ * Amount column and the pure column-fit algorithm.
  */
 public class LedgerModelTest {
     private static int passed = 0;
@@ -269,7 +271,58 @@ public class LedgerModelTest {
         ok("rr.settleSoon", rr.contains("LedgerModel.settleSoon("));
         ok("rr.settleClaimant", rr.contains("Models.settleShowClaimant(items, it, primary)"));
         ok("rr.reportDetails", rr.contains("\"Report details\""));
-        ok("rr.coverCaps", rr.contains("LedgerModel.CLAIMS_COVER_CAP") && rr.contains("LedgerModel.SETTLE_COVER_CAP"));
+        ok("rr.coverCaps", rr.contains("LedgerModel.SETTLE_COVER_CAP"));
+
+        // ---- PB-314b v2.6.9: readable columns ----
+        ok("ph.blank", LedgerModel.isPlaceholder(null) && LedgerModel.isPlaceholder(JSONObject.NULL) && LedgerModel.isPlaceholder("  "));
+        ok("ph.words", LedgerModel.isPlaceholder("Not stated") && LedgerModel.isPlaceholder("n/a") && LedgerModel.isPlaceholder("N/A")
+                && LedgerModel.isPlaceholder("none") && LedgerModel.isPlaceholder("Unknown") && LedgerModel.isPlaceholder("\u2014"));
+        ok("ph.values", !LedgerModel.isPlaceholder("Taxi") && !LedgerModel.isPlaceholder("UA743 (SFO to CVG)")
+                && !LedgerModel.isPlaceholder(0) && !LedgerModel.isPlaceholder(12.5) && !LedgerModel.isPlaceholder("Not stated yet"));
+        List<JSONObject> fr = new ArrayList<>();
+        for (String f : new String[]{"Taxi", "Not stated", "Not stated", null, "UA1 (A to B)"}) {
+            JSONObject o = new JSONObject();
+            o.put("flight", f == null ? JSONObject.NULL : f);
+            fr.add(o);
+        }
+        eq("me.filled", 2, LedgerModel.filledCount(fr, "flight"));
+        ok("me.mostly", LedgerModel.mostlyEmpty(fr, "flight"));
+        ok("me.missingKey", LedgerModel.mostlyEmpty(fr, "paid_date"));
+        ok("me.emptyList", LedgerModel.mostlyEmpty(new ArrayList<JSONObject>(), "flight"));
+        fr.get(1).put("flight", "Uber");
+        ok("me.half", !LedgerModel.mostlyEmpty(fr, "flight"));   // 3 of 5 filled
+        JSONObject a1 = new JSONObject().put("amount_paid", JSONObject.NULL), a2 = new JSONObject().put("amount_paid", 0);
+        ok("amt.none", !LedgerModel.anyAmount(Arrays.asList(a1, new JSONObject()), "amount_paid"));
+        ok("amt.zero", LedgerModel.anyAmount(Arrays.asList(a1, a2), "amount_paid"));
+        ok("amt.multi", LedgerModel.anyAmount(Arrays.asList(new JSONObject().put("estimated_amount", 12)), "paid_amount", "estimated_amount"));
+        LedgerModel.Amount m1 = LedgerModel.settleAmount(new JSONObject().put("estimated_amount", 12).put("paid_amount", JSONObject.NULL));
+        eq("sa.est", 12.0, m1.value);
+        eq("sa.estLabel", "est", m1.label());
+        LedgerModel.Amount m2 = LedgerModel.settleAmount(new JSONObject().put("paid_amount", 49.39));
+        eq("sa.paid", 49.39, m2.value);
+        eq("sa.paidLabel", "paid", m2.label());
+        LedgerModel.Amount m3 = LedgerModel.settleAmount(new JSONObject().put("paid_amount", 30).put("estimated_amount", 28));
+        eq("sa.both", 30.0, m3.value);
+        eq("sa.bothLabel", "paid \u00B7 est $28.00", m3.label());
+        LedgerModel.Amount m4 = LedgerModel.settleAmount(new JSONObject().put("paid_amount", "?"));
+        ok("sa.none", m4.value == null && m4.label().isEmpty());
+        // fit: Date(60 fixed) Type(flex 1.1, min 96) Status(flex 1.7, min 140) Claimed(80) Notes(flex 1.4, min 170, drop 4)
+        int[] fx = {60, 0, 0, 80, 0}, mn = {0, 96, 140, 0, 170}, dr = {0, 0, 0, 0, 4};
+        float[] wt = {0, 1.1f, 1.7f, 0, 1.4f};
+        ok("fit.inner", Arrays.equals(new boolean[]{true, true, true, true, true}, LedgerModel.fit(710, fx, wt, mn, dr)));
+        ok("fit.dropNotes", Arrays.equals(new boolean[]{true, true, true, true, false}, LedgerModel.fit(500, fx, wt, mn, dr)));
+        ok("fit.keepRequired", Arrays.equals(new boolean[]{true, true, true, true, false}, LedgerModel.fit(100, fx, wt, mn, dr)));
+        ok("fit.order", Arrays.equals(new boolean[]{true, false, true},
+                LedgerModel.fit(100, new int[]{50, 60, 40}, new float[]{0, 0, 0}, new int[]{0, 0, 0}, new int[]{0, 5, 3})));
+        // renderer wiring
+        ok("rr.mostlyEmpty", rr.contains("LedgerModel.mostlyEmpty(rowsAll, \"flight\")") && rr.contains("LedgerModel.mostlyEmpty(rowsAll, \"paid_date\")")
+                && rr.contains("LedgerModel.mostlyEmpty(rows, \"date_filed\")"));
+        ok("rr.fullStatus", rr.contains("LedgerList.pillCell(ctx, lgStr(r.opt(\"status\")), lgStr(r.opt(\"status\")), wide, true)"));
+        ok("rr.mergedAmount", rr.contains("LedgerModel.settleAmount(r)") && rr.contains("new LedgerList.Col(\"amount\", \"Amount\")"));
+        ok("rr.stacked", rr.contains(".sub(\"status\", \"Status\""));
+        String ll2 = src("LedgerList.java");
+        ok("ll.fit", ll2.contains("LedgerModel.fit("));
+        ok("ll.caseWraps", ll2.contains("wrapText(ctx, \"\", TYPE_SP, CELL_FG, false, 0)"));
         ok("res.icons", new File(resDir(), "ic_lg_archive.xml").exists() && new File(resDir(), "ic_lg_restore.xml").exists()
                 && new File(resDir(), "ic_lg_delete.xml").exists());
 

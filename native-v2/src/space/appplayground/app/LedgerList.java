@@ -74,6 +74,10 @@ public final class LedgerList {
     static final float CELL_SP = 12.5f;
     static final float HEAD_SP = 10.5f;
     static final float PILL_SP = 11f;
+    /** PB-314b: wrapped full-status pills and wrapped claim types / case names. */
+    static final float PILL_WRAP_SP = 11f;
+    static final float TYPE_SP = 12f;
+    static final float NOTE_SP = 11.5f;
 
     // ---- configuration ------------------------------------------------------------------
 
@@ -93,10 +97,16 @@ public final class LedgerList {
         boolean measureBold, measurePill;
         float measureSp = CELL_SP;
         int maxDp = 140;
+        /** Flexible columns: the narrowest useful width (dp); below it the column moves to the expanded row (if droppable). */
+        int minDp = 44;
         /** 0 = always shown; higher numbers are moved to the expanded row first when there is no room. */
         int drop;
         Cell cell;
         LedgerModel.SortKey sort;
+        /** PB-314b: a second sortable header part for a stacked cell (e.g. "TYPE ↕ · STATUS ↕"). */
+        String subKey, subTitle;
+        boolean subNum;
+        LedgerModel.SortKey subSort;
 
         public Col(String key, String title) { this.key = key; this.title = title; }
         public Col flex(float w) { weight = w; return this; }
@@ -107,6 +117,9 @@ public final class LedgerList {
         public Col drop(int p) { drop = p; return this; }
         public Col cell(Cell c) { cell = c; return this; }
         public Col sort(LedgerModel.SortKey s) { sort = s; return this; }
+        public Col min(int dpv) { minDp = dpv; return this; }
+        /** Second header part (own sort) for a stacked cell. */
+        public Col sub(String key, String title, LedgerModel.SortKey s) { subKey = key; subTitle = title; subSort = s; return this; }
     }
 
     public static final class Cfg {
@@ -183,16 +196,45 @@ public final class LedgerList {
         return t;
     }
 
+    /**
+     * PB-314b: multi-line cell text. {@code maxLines} 0 = no limit (the text is never
+     * cut); otherwise it ends with an ellipsis after that many lines (notes preview).
+     */
+    public static TextView wrapText(Context ctx, String s, float spv, int color, boolean b, int maxLines) {
+        TextView t = text(ctx, s, spv, ReportDesign.DASH.equals(s) ? 0xFF94A3B8 : color, b);
+        t.setSingleLine(false);
+        if (maxLines > 0) {
+            t.setMaxLines(maxLines);
+            t.setEllipsize(TextUtils.TruncateAt.END);
+        }
+        t.setLineSpacing(0, 1.05f);
+        t.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        return t;
+    }
+
     /** Right-aligned bold navy money cell. */
     public static TextView moneyCell(Context ctx, String s) { return cellText(ctx, s, ReportKit.NAVY, true, true); }
 
     /** Short one-line status pill (tone of the full status). */
     public static View pillCell(Context ctx, String label, String full, boolean wide) {
+        return pillCell(ctx, label, full, wide, false);
+    }
+
+    /**
+     * Status pill. With {@code wrap} the label wraps onto as many lines as it needs
+     * (PB-314b: the full status is shown, never cut or clipped).
+     */
+    public static View pillCell(Context ctx, String label, String full, boolean wide, boolean wrap) {
         if (label == null || label.isEmpty()) return cellText(ctx, ReportDesign.DASH, ReportKit.INK, false, false);
         int[] c = ReportKit.badgeColors(ReportDesign.tone(full));
-        TextView tv = text(ctx, label, PILL_SP, c[1], true);
-        tv.setSingleLine(true);
-        tv.setEllipsize(TextUtils.TruncateAt.END);
+        TextView tv = text(ctx, label, wrap ? PILL_WRAP_SP : PILL_SP, c[1], true);
+        if (wrap) {
+            tv.setSingleLine(false);
+            tv.setLineSpacing(0, 1.05f);
+        } else {
+            tv.setSingleLine(true);
+            tv.setEllipsize(TextUtils.TruncateAt.END);
+        }
         tv.setBackground(UiKit.roundRect(c[0], c[2], dp(ctx, 1), dp(ctx, 10)));
         tv.setPadding(pillPad(ctx, wide), dp(ctx, 2), pillPad(ctx, wide), dp(ctx, 2));
         tv.setContentDescription("Status: " + full);
@@ -378,21 +420,24 @@ public final class LedgerList {
             w.add(Math.min(px, dp(ctx, c.maxDp)));
         }
         // Move the lowest-priority columns to the expanded row until everything fits
-        // (each flexible column keeps at least 44dp).
-        while (true) {
-            int need = L.actionPx;
-            for (int i = 0; i < cand.size(); i++) need += cand.get(i).weight > 0 ? dp(ctx, 44) : w.get(i);
-            if (need <= avail) break;
-            int worst = -1;
-            for (int i = 0; i < cand.size(); i++) {
-                if (cand.get(i).drop > 0 && (worst < 0 || cand.get(i).drop > cand.get(worst).drop)) worst = i;
-            }
-            if (worst < 0) break;
-            cand.remove(worst);
-            w.remove(worst);
+        // (each flexible column keeps at least its minimum width; LedgerModel.fit).
+        int n = cand.size();
+        int[] fx = new int[n], mn = new int[n], dr = new int[n];
+        float[] wt = new float[n];
+        for (int i = 0; i < n; i++) {
+            Col c = cand.get(i);
+            wt[i] = c.weight > 0 ? c.weight : 0;
+            fx[i] = c.weight > 0 ? 0 : w.get(i);
+            mn[i] = dp(ctx, c.minDp);
+            dr[i] = c.drop;
+            if (c.weight <= 0 && c.measure == null) { wt[i] = 1f; }
         }
-        L.cols.addAll(cand);
-        L.px.addAll(w);
+        boolean[] keep = LedgerModel.fit(avail - L.actionPx, fx, wt, mn, dr);
+        for (int i = 0; i < n; i++) {
+            if (!keep[i]) continue;
+            L.cols.add(cand.get(i));
+            L.px.add(w.get(i));
+        }
         return L;
     }
 
@@ -534,6 +579,19 @@ public final class LedgerList {
         head.setBackgroundColor(HEAD_BG);
         for (int i = 0; i < L.cols.size(); i++) {
             final Col c = L.cols.get(i);
+            if (c.subKey != null) {
+                LinearLayout hh = ReportKit.hbox(ctx);
+                hh.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+                hh.addView(headCell(ctx, c.key, c.title, c.num, c.date, c.sort, q, wide, refresh),
+                        new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                TextView dot = text(ctx, "\u00B7", HEAD_SP, ARROW, true);
+                dot.setGravity(Gravity.CENTER_VERTICAL);
+                hh.addView(dot, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                hh.addView(headCell(ctx, c.subKey, c.subTitle, c.subNum, false, c.subSort, q, wide, refresh),
+                        new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                head.addView(hh, lp(L, i));
+                continue;
+            }
             boolean on = c.key.equals(q.sortCol);
             String arrow = on ? (q.dir > 0 ? "\u25B2" : "\u25BC") : "\u2195";
             SpannableStringBuilder sb = new SpannableStringBuilder(c.title.toUpperCase(java.util.Locale.US));
@@ -571,6 +629,39 @@ public final class LedgerList {
         }
     }
 
+    /** One sortable header label (used for the two parts of a stacked column). */
+    private static TextView headCell(Context ctx, final String key, final String title, final boolean num, final boolean date,
+                                     LedgerModel.SortKey sort, final ReportDesign.Query q, boolean wide, final Runnable refresh) {
+        boolean on = key.equals(q.sortCol);
+        String arrow = on ? (q.dir > 0 ? "\u25B2" : "\u25BC") : "\u2195";
+        SpannableStringBuilder sb = new SpannableStringBuilder(title.toUpperCase(java.util.Locale.US));
+        int st = sb.length();
+        sb.append(" ").append(arrow);
+        sb.setSpan(new ForegroundColorSpan(on ? ReportKit.BLUE : ARROW), st, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        TextView h = text(ctx, "", HEAD_SP, ReportKit.NAVY, true);
+        h.setText(sb);
+        h.setLetterSpacing(0.04f);
+        h.setSingleLine(true);
+        h.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        int p = cellPad(ctx, wide);
+        h.setPadding(p, dp(ctx, 8), p, dp(ctx, 8));
+        if (sort != null) {
+            h.setClickable(true);
+            h.setFocusable(true);
+            h.setBackground(UiKit.rippleCard(ctx, Color.TRANSPARENT, Color.TRANSPARENT, 0));
+            h.setContentDescription("Sort by " + title + (on ? (q.dir > 0 ? ", ascending" : ", descending") : ""));
+            h.setOnClickListener(v -> {
+                if (key.equals(q.sortCol)) q.dir = -q.dir;
+                else {
+                    q.sortCol = key;
+                    q.dir = num || date ? -1 : 1;
+                }
+                refresh.run();
+            });
+        }
+        return h;
+    }
+
     private static void buildBody(final Context ctx, final LinearLayout body, TextView count, final List<JSONObject> rows,
                                   final Layout L, final Cfg cfg, final ReportDesign.Query q, final boolean wide,
                                   final Runnable refresh, final Runnable clear) {
@@ -590,9 +681,12 @@ public final class LedgerList {
             idx.add(i);
         }
         // Sort (within groups)
-        Col sc = null;
-        for (Col c : cfg.cols) if (c.key.equals(q.sortCol) && c.sort != null) sc = c;
-        if (sc != null) idx = LedgerModel.sort(rows, idx, sc.sort, q.dir);
+        LedgerModel.SortKey sk = null;
+        for (Col c : cfg.cols) {
+            if (c.key.equals(q.sortCol) && c.sort != null) sk = c.sort;
+            else if (c.subKey != null && c.subKey.equals(q.sortCol) && c.subSort != null) sk = c.subSort;
+        }
+        if (sk != null) idx = LedgerModel.sort(rows, idx, sk, q.dir);
         List<LedgerModel.Group> groups;
         if (cfg.groups != null) {
             boolean rev = cfg.groupCol != null && cfg.groupCol.equals(q.sortCol) && q.dir > 0;
@@ -748,7 +842,7 @@ public final class LedgerList {
             sb.setSpan(new ForegroundColorSpan(ReportKit.MUT2), st, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             sb.setSpan(new AbsoluteSizeSpan(11, true), st, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
-        TextView t = cellText(ctx, "", CELL_FG, false, false);
+        TextView t = wrapText(ctx, "", TYPE_SP, CELL_FG, false, 0);
         t.setText(sb);
         t.setContentDescription(sb.toString());
         return t;

@@ -400,6 +400,114 @@ public final class LedgerModel {
                 + SEP + groups + " group" + (groups == 1 ? "" : "s");
     }
 
+    // ---- PB-314b v2.6.9: readable columns ---------------------------------------------
+
+    private static final Pattern PLACEHOLDER = Pattern.compile(
+            "(?i)^(?:not stated|n/?a|none|unknown|tbd|[-\u2013\u2014\u2026]+)$");
+
+    /** Blank, or text that carries no value in a list cell ("Not stated", "n/a", "none", "—"). */
+    public static boolean isPlaceholder(Object v) {
+        if (ReportDesign.blank(v)) return true;
+        if (v instanceof JSONObject) return ((JSONObject) v).length() == 0;
+        if (v instanceof JSONArray) return ((JSONArray) v).length() == 0;
+        if (v instanceof Number || v instanceof Boolean) return false;
+        return PLACEHOLDER.matcher(String.valueOf(v).trim()).matches();
+    }
+
+    /** Rows whose {@code key} holds a real value (see {@link #isPlaceholder}). */
+    public static int filledCount(List<JSONObject> rows, String key) {
+        int n = 0;
+        for (JSONObject r : rows) if (r != null && !isPlaceholder(r.opt(key))) n++;
+        return n;
+    }
+
+    /**
+     * A column is "mostly empty" when fewer than half of the rows have a real value
+     * (an empty list counts as mostly empty). Such columns are left out of the row and
+     * shown only in the tap-to-expand row, giving their width to the text columns.
+     */
+    public static boolean mostlyEmpty(List<JSONObject> rows, String key) {
+        if (rows == null || rows.isEmpty()) return true;
+        return filledCount(rows, key) * 2 < rows.size();
+    }
+
+    /** True when at least one row has a finite number (an amount) in any of {@code keys}. */
+    public static boolean anyAmount(List<JSONObject> rows, String... keys) {
+        for (JSONObject r : rows) {
+            if (r == null) continue;
+            for (String k : keys) {
+                Object v = r.opt(k);
+                if (ReportDesign.blank(v)) continue;
+                if (Models.isFiniteDouble(v) || Models.claimAmount(v) != null) return true;
+            }
+        }
+        return false;
+    }
+
+    /** One settlement amount cell: the paid amount when known, else the estimate. */
+    public static final class Amount {
+        /** Shown value, or null when the row has neither amount. */
+        public final Double value;
+        /** "paid", "est" or "" (no amount). */
+        public final String kind;
+        /** The estimate when a paid amount is shown too, else null. */
+        public final Double alsoEst;
+        Amount(Double value, String kind, Double alsoEst) { this.value = value; this.kind = kind; this.alsoEst = alsoEst; }
+
+        /** Small label under the amount: "paid", "est", "paid · est $28.00" or "". */
+        public String label() {
+            if (value == null) return "";
+            return alsoEst != null ? kind + SEP + "est " + Models.fmtUsd(alsoEst) : kind;
+        }
+    }
+
+    private static Double finite(Object v) {
+        return Models.isFiniteDouble(v) ? ((Number) v).doubleValue() : null;
+    }
+
+    /** Merged Amount column of a settlement row (paid_amount wins over estimated_amount). */
+    public static Amount settleAmount(JSONObject r) {
+        Double paid = r == null ? null : finite(r.opt("paid_amount"));
+        Double est = r == null ? null : finite(r.opt("estimated_amount"));
+        if (paid != null) return new Amount(paid, "paid", est);
+        if (est != null) return new Amount(est, "est", null);
+        return new Amount(null, "", null);
+    }
+
+    /**
+     * Which columns fit a row of {@code avail} px (pure version of the list layout).
+     * Fixed columns have {@code fixedPx[i] > 0}; flexible ones share the rest by
+     * {@code weight[i]} and need at least {@code minPx[i]}. While something does not
+     * fit, the column with the highest {@code drop} (> 0) is moved out (to the expanded
+     * row); drop 0 columns always stay. Returns the kept flags.
+     */
+    public static boolean[] fit(int avail, int[] fixedPx, float[] weight, int[] minPx, int[] drop) {
+        int n = fixedPx.length;
+        boolean[] keep = new boolean[n];
+        java.util.Arrays.fill(keep, true);
+        while (true) {
+            int fixed = 0;
+            float wsum = 0;
+            for (int i = 0; i < n; i++) {
+                if (!keep[i]) continue;
+                if (weight[i] > 0) wsum += weight[i];
+                else fixed += fixedPx[i];
+            }
+            int space = avail - fixed;
+            boolean ok = space >= 0;
+            for (int i = 0; ok && i < n; i++) {
+                if (keep[i] && weight[i] > 0 && space * weight[i] / wsum < minPx[i]) ok = false;
+            }
+            if (ok) return keep;
+            int worst = -1;
+            for (int i = 0; i < n; i++) {
+                if (keep[i] && drop[i] > 0 && (worst < 0 || drop[i] > drop[worst])) worst = i;
+            }
+            if (worst < 0) return keep;
+            keep[worst] = false;
+        }
+    }
+
     // ---- sorting ----------------------------------------------------------------------
 
     /** Sort value of a row for a column: Double, String, or null (blank). */
