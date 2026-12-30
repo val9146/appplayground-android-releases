@@ -333,7 +333,7 @@ public class OffersTest {
         ok("ui.callSite", m.contains("offersState.prev = Offers.previousV2(rows, selectedRow);\n            View cardsView = OffersScreen.build(")
                 && s.contains("return build(ctx, row, today, wide, st, laneHeader, footer, st.prev);"));
         String man = read("AndroidManifest.xml");
-        ok("version.code", man.contains("android:versionCode=\"25\""));
-        ok("version.name", man.contains("android:versionName=\"2.6.15\""));
+        ok("version.code", man.contains("android:versionCode=\"26\""));
+        ok("version.name", man.contains("android:versionName=\"2.6.16\""));
     }
 }

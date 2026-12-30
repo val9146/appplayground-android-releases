@@ -122,7 +122,16 @@ public final class LedgerList {
         public Col sub(String key, String title, LedgerModel.SortKey s) { subKey = key; subTitle = title; subSort = s; return this; }
     }
 
+    private static void cellDividers(LinearLayout row) {
+        android.graphics.drawable.GradientDrawable rule = new android.graphics.drawable.GradientDrawable();
+        rule.setColor(0xFFD5DEE7);
+        rule.setSize(1, 1);
+        row.setDividerDrawable(rule);
+        row.setShowDividers(LinearLayout.SHOW_DIVIDER_MIDDLE | LinearLayout.SHOW_DIVIDER_END);
+    }
+
     public static final class Cfg {
+        public boolean cellGrid;
         public String id, name, placeholder, hint, unit;
         public final List<Col> cols = new ArrayList<>();
         /** Search / filter / sort state (survives re-renders of the same report). */
@@ -585,6 +594,7 @@ public final class LedgerList {
                                   Runnable refresh) {
         head.removeAllViews();
         head.setBackgroundColor(HEAD_BG);
+        if (cfg.cellGrid) cellDividers(head);
         for (int i = 0; i < L.cols.size(); i++) {
             final Col c = L.cols.get(i);
             if (c.subKey != null) {
@@ -739,6 +749,7 @@ public final class LedgerList {
                 row.setBaselineAligned(false);
                 int bg = open ? OPEN_BG : k % 2 == 1 ? ROW_ALT : Color.WHITE;
                 final int[] tint = cfg.tint != null ? cfg.tint.of(i, r) : null;
+                if (cfg.cellGrid) cellDividers(row);
                 row.setBackground(tint != null ? edgeBg(ctx, tint[0], tint[1], 4)
                         : edgeBg(ctx, bg, open ? ReportKit.BLUE : soon ? SOON_EDGE : 0));
                 row.setMinimumHeight(dp(ctx, 34));
@@ -791,9 +802,10 @@ public final class LedgerList {
                 body.addView(placed, UiKit.matchWrap(0));
                 if (cfg.after != null) {
                     View af = cfg.after.build(i, r);
+                    if (cfg.cellGrid && af != null) body.addView(line(ctx, HEAD_LINE), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
                     if (af != null) body.addView(af, UiKit.matchWrap(0));
                 }
-                body.addView(line(ctx, DIV), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
+                body.addView(line(ctx, cfg.cellGrid ? HEAD_LINE : DIV), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
             }
         }
     }

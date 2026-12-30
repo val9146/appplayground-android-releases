@@ -71,7 +71,7 @@ public final class PriceDropReport {
         k.add(kpi(ctx, wide, "Total claimable", Models.fmtUsd(t.claimable), ReportKit.items(t.open, "open drop"), "em"));
         k.add(kpi(ctx, wide, "Total recovered", Models.fmtUsd(t.recovered), ReportKit.items(t.credits, "credit") + " posted", "sky"));
         k.add(kpi(ctx, wide, "Next deadline", t.next == null ? ReportDesign.DASH : ReportDesign.date(t.next.optString("deadline")),
-                t.next == null ? "No open drops" : t.next.optString("item", "") + " · " + ReportKit.items(t.nextDays.intValue(), "day"), ""));
+                t.next == null ? "No open drops" : shortName(t.next.optString("item", "")) + " · " + ReportKit.items(t.nextDays.intValue(), "day"), ""));
         if (wide) {
             ReportKit.add(ctx, root, UiKit.equalGrid(ctx, k, 5, 8));
         } else {
@@ -81,6 +81,16 @@ public final class PriceDropReport {
 
         // 2. Active (n) | Archived (n)
         ReportKit.add(ctx, root, ReportRenderers.segmentToggle(ctx, sideKey, "Active", act.size(), "Archived", arch.size(), "item", a::onSide));
+
+        if (wide) {
+            java.util.Set<String> groups = new java.util.HashSet<>();
+            for (JSONObject purchase : list) groups.add(PriceDropModel.group(purchase));
+            String view = archive ? "Archived" : "Active";
+            List<View> summary = new ArrayList<>();
+            summary.add(kpi(ctx, true, view + " view \u00b7 claimable now", Models.fmtUsd(t.claimable), "Open drops, not yet recovered", "amb"));
+            summary.add(kpi(ctx, true, view + " items", Models.fmtNum(list.size(), 0), ReportKit.items(groups.size(), "group"), "navy"));
+            ReportKit.add(ctx, root, UiKit.equalGrid(ctx, summary, 2, 8));
+        }
 
         // 3. Tracked purchases ledger
         LinearLayout panel = ReportKit.section(ctx, archive ? "ARCHIVED" : "ACTIVE", "Tracked purchases",
@@ -113,7 +123,7 @@ public final class PriceDropReport {
             b.setOnClickListener(v -> a.onExport(e[1]));
             btns.add(b);
         }
-        ex.addView(UiKit.equalGrid(ctx, btns, wide ? 4 : 2, 8), ReportKit.top(ctx, 10));
+        ex.addView(UiKit.equalGrid(ctx, btns, 2, 8), ReportKit.top(ctx, 10));
         ReportKit.add(ctx, root, ex);
     }
 
@@ -133,6 +143,7 @@ public final class PriceDropReport {
                                  ReportKit.LaneState ls, final boolean wide, final String busyRowId, final Actions a) {
         LedgerList.Cfg cfg = new LedgerList.Cfg();
         cfg.id = "pd-" + side;
+        cfg.cellGrid = true;
         cfg.name = "Tracked purchases";
         cfg.placeholder = "Search item, store, order #, claim route\u2026";
         cfg.hint = "Tap a row for all details \u00B7 tick \u201COK to contact vendor\u201D to let PurchaseBot ask the vendor about the difference";
@@ -153,7 +164,7 @@ public final class PriceDropReport {
         cfg.tint = (i, r) -> tint(r.optString(PriceDropModel.K_COLOR));
 
         cfg.cols.add(new LedgerList.Col("item", "Item").flex(1f).min(wide ? 160 : 96)
-                .cell((i, r) -> LedgerList.wrapText(ctx, str(r, "item"), LedgerList.TYPE_SP, ReportKit.INK, true, 2))
+                .cell((i, r) -> LedgerList.wrapText(ctx, shortName(str(r, "item")), LedgerList.TYPE_SP, ReportKit.INK, true, 0))
                 .sort(r -> LedgerModel.sortValue(r.opt("item"), false)));
         cfg.cols.add(new LedgerList.Col("paid_unit", "Paid / now").num()
                 .fixed((i, r) -> PriceDropModel.usd(PriceDropModel.num(r.opt("paid_unit"))) + "0", true, 90)
@@ -168,11 +179,6 @@ public final class PriceDropReport {
                     return twoLine(ctx, PriceDropModel.signedUsd(c), col, true, PriceDropModel.signedPct(PriceDropModel.pct(r)), ReportKit.MUT, false);
                 })
                 .sort(r -> LedgerModel.sortValue(PriceDropModel.change(r), true)));
-        if (wide) cfg.cols.add(new LedgerList.Col("deadline", "Deadline").date().drop(1)
-                .fixed((i, r) -> ReportDesign.date(r.opt("deadline")), false, 110)
-                .cell((i, r) -> LedgerList.cellText(ctx, ReportDesign.blank(r.opt("deadline")) ? ReportDesign.DASH
-                        : ReportDesign.date(r.opt("deadline")), LedgerList.CELL_FG, false, false))
-                .sort(r -> LedgerModel.sortValue(r.opt("deadline"), false)));
         cfg.cols.add(new LedgerList.Col(PriceDropModel.K_STATUS, "Status")
                 .pill((i, r) -> r.optString(PriceDropModel.K_STATUS), 110)
                 .cell((i, r) -> chipBox(ctx, r.optString(PriceDropModel.K_STATUS)))
@@ -180,6 +186,24 @@ public final class PriceDropReport {
         cfg.detail = (i, r) -> detail(ctx, r, asOf, wide);
         cfg.after = (i, r) -> checks(ctx, r, wide, busyRowId, a);
         return cfg;
+    }
+
+    static String shortName(String title) {
+        String base = title.replaceAll("\\s*\\([^)]*\\)", "").split(",", 2)[0].trim();
+        String[] parts = base.split("\\s+[-\\u2013\\u2014]\\s+", 3);
+        String name = parts[0];
+        if (parts.length > 1) {
+            if (parts[1].matches("(?i).*\\bcaddy\\b.*"))
+                return name.replaceFirst("(?i)\\s+EasyStore$", "") + " caddy";
+            if (name.split("\\s+").length <= 2) name += " " + parts[1];
+        }
+        java.util.regex.Matcher product = java.util.regex.Pattern.compile(
+                "(?i)\\b(remote extender|nitrile gloves|cord protector|insulin syringe|dryer cord|bed pillows|HDMI to USB C|TruCreatine|mini karaoke|IMINI 2|Space 2 Pro|filter paper|trash can|electric dryer|dryer semi-rigid kit|washer hoses|washer|stacking kit|HDMI dummy plug|battery adapters|multivitamin|bird food|charging case|Galaxy Z Fold8 Ultra|nylon band|ethernet splitter|Ethernet Cable)\\b").matcher(name);
+        if (product.find()) {
+            String brand = name.replaceFirst("(?i)^(Smart Choice|Nature Made|Nine Stars|Best Buy|\\S+).*", "$1");
+            return (product.start() > 0 ? brand + " " : "") + product.group().replaceFirst("(?i)semi-rigid ", "");
+        }
+        return name.isEmpty() ? title : name.replaceFirst("^((?:\\S+\\s+){4}\\S+)\\s+.*", "$1");
     }
 
     private static String str(JSONObject r, String k) {
@@ -221,8 +245,11 @@ public final class PriceDropReport {
     /** Expanded row: every field. */
     private static View detail(final Context ctx, JSONObject r, String asOf, boolean wide) {
         List<LedgerList.Item> it = new ArrayList<>();
+        it.add(new LedgerList.Item("Full title", LedgerList.dd(ctx, str(r, "item")), true));
         it.add(new LedgerList.Item("Store", LedgerList.dd(ctx, str(r, "store")), false));
-        it.add(new LedgerList.Item("Order #", LedgerList.dd(ctx, PriceDropModel.order(r)), false));
+        TextView order = LedgerList.dd(ctx, PriceDropModel.order(r));
+        order.setSingleLine(true);
+        it.add(new LedgerList.Item("Order #", order, false));
         it.add(new LedgerList.Item("Claim route", LedgerList.dd(ctx, PriceDropModel.route(r)), false));
         Long left = PriceDropModel.daysLeft(r, asOf);
         String dl = ReportDesign.blank(r.opt("deadline")) ? ReportDesign.DASH : ReportDesign.date(r.opt("deadline"))
