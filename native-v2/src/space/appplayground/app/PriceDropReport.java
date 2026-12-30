@@ -179,6 +179,11 @@ public final class PriceDropReport {
                     return twoLine(ctx, PriceDropModel.signedUsd(c), col, true, PriceDropModel.signedPct(PriceDropModel.pct(r)), ReportKit.MUT, false);
                 })
                 .sort(r -> LedgerModel.sortValue(PriceDropModel.change(r), true)));
+        if (wide) cfg.cols.add(new LedgerList.Col("deadline", "Deadline").date().drop(1)
+                .fixed((i, r) -> ReportDesign.date(r.opt("deadline")), false, 110)
+                .cell((i, r) -> LedgerList.cellText(ctx, ReportDesign.blank(r.opt("deadline")) ? ReportDesign.DASH
+                        : ReportDesign.date(r.opt("deadline")), LedgerList.CELL_FG, false, false))
+                .sort(r -> LedgerModel.sortValue(r.opt("deadline"), false)));
         cfg.cols.add(new LedgerList.Col(PriceDropModel.K_STATUS, "Status")
                 .pill((i, r) -> r.optString(PriceDropModel.K_STATUS), 110)
                 .cell((i, r) -> chipBox(ctx, r.optString(PriceDropModel.K_STATUS)))
@@ -188,22 +193,9 @@ public final class PriceDropReport {
         return cfg;
     }
 
+    /** PB-400: generated label, see PriceDropModel.shortName (same rule as web pdShortName). */
     static String shortName(String title) {
-        String base = title.replaceAll("\\s*\\([^)]*\\)", "").split(",", 2)[0].trim();
-        String[] parts = base.split("\\s+[-\\u2013\\u2014]\\s+", 3);
-        String name = parts[0];
-        if (parts.length > 1) {
-            if (parts[1].matches("(?i).*\\bcaddy\\b.*"))
-                return name.replaceFirst("(?i)\\s+EasyStore$", "") + " caddy";
-            if (name.split("\\s+").length <= 2) name += " " + parts[1];
-        }
-        java.util.regex.Matcher product = java.util.regex.Pattern.compile(
-                "(?i)\\b(remote extender|nitrile gloves|cord protector|insulin syringe|dryer cord|bed pillows|HDMI to USB C|TruCreatine|mini karaoke|IMINI 2|Space 2 Pro|filter paper|trash can|electric dryer|dryer semi-rigid kit|washer hoses|washer|stacking kit|HDMI dummy plug|battery adapters|multivitamin|bird food|charging case|Galaxy Z Fold8 Ultra|nylon band|ethernet splitter|Ethernet Cable)\\b").matcher(name);
-        if (product.find()) {
-            String brand = name.replaceFirst("(?i)^(Smart Choice|Nature Made|Nine Stars|Best Buy|\\S+).*", "$1");
-            return (product.start() > 0 ? brand + " " : "") + product.group().replaceFirst("(?i)semi-rigid ", "");
-        }
-        return name.isEmpty() ? title : name.replaceFirst("^((?:\\S+\\s+){4}\\S+)\\s+.*", "$1");
+        return PriceDropModel.shortName(title);
     }
 
     private static String str(JSONObject r, String k) {

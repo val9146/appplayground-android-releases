@@ -64,6 +64,38 @@ public class PriceDropTest {
         eq("link https", null, PriceDropModel.link(new JSONObject("{\"product_url\":\"http://amazon.com/x\"}")));
         eq("groupInfo", "1 item \u00B7 $6.00 recovered", PriceDropModel.groupInfo(act.subList(4, 5), asOf));
 
+        // PB-400: generated short names. Same synthetic cases as web test/pb400-shortname.test.js.
+        String[][] shortNames = {
+                {"Acme Home EasyBox - Bathroom Storage Caddy Organizer, Matte Black (B0TEST0001)", "Acme Home Caddy Organizer"},
+                {"ZEPHYR TECHNOLOGIES Remote Extender - 6-Foot External Receiver Cable and Sensor", "ZEPHYR Remote Extender"},
+                {"GRIPLY 8 Mil Heavy Duty Disposable Nitrile Gloves, Black, 50 Pcs (B0TEST0002)", "GRIPLY Nitrile Gloves"},
+                {"Bolt Works 10ft 1/2 inch Cord Protector Wire Loom Tubing Cable Sleeve - White", "Bolt Works Cable Sleeve"},
+                {"SureDose Standard U-100 Insulin Syringe 31G x 5/16 in, 1 mL, Box of 100", "SureDose Standard Insulin Syringe"},
+                {"Restwell Hotel Collection Bed Pillows King Size Set of 2, Down Alternative", "Restwell Hotel Bed Pillows"},
+                {"VR Glasses HDMI to USB C Adapter 4K 60Hz, XR Converter with Play & Charge", "VR USB C Adapter"},
+                {"Kestrel 4.0 cu. ft. Electric Dryer with Smart Dial and Wi-Fi - White (DV00TEST)", "Kestrel Electric Dryer"},
+                {"Kestrel 2.5 cu. ft. Compact Front Load Washer with Smart Dial - White", "Kestrel Load Washer"},
+                {"Good Pick - Washer Hoses", "Good Pick Washer Hoses"},
+                {"Good Pick - Dryer Semi-Rigid Kit", "Good Pick Semi-Rigid Kit"},
+                {"Sunny Acres Multivitamin for Him, No Iron, 300 Tablets", "Sunny Acres Multivitamin"},
+                {"Kestrel Galaxy Z Fold9 Ultra 512GB (Unlocked) - Violet", "Kestrel Galaxy Z Fold9 Ultra"},
+                {"Corex Ethernet Splitter 1 to 3 1000Mbps, Silver Grey (B0TEST0003)", "Corex Ethernet Splitter"},
+                {"Tonal Space 3 Pro Over Ear Headphones, Midnight Grey", "Tonal Space Over Ear Headphones"},
+                {"Hush WH-2000XM9 Wireless Noise Canceling Headphones, Black", "Hush Noise Canceling Headphones"},
+                {"PlayKit X7 Lite for XBOX, Phone Controller (Black)", "PlayKit X7 Lite"},
+                {"KBD HDMI Dummy Plug 4K HDR, Headless Display Adapter", "KBD Dummy Plug"},
+                {"Ten Moons 13.2gal/50L Recycle Motion Sensor Trash Can: Stainless Steel", "Ten Moons Trash Can"},
+                {"TinyTunes Mini Karaoke Machine Kids, 2 Wireless Mics, Purple", "TinyTunes Mini Karaoke Machine"},
+                {"Brightway Blue Trash Bags, Blue, 13 Gallon, 60 Count", "Brightway Blue Trash Bags"},
+                {"Pulsar Boost Pre-Workout, 350mg Caffeine, Pink Lemonade", "Pulsar Boost Pre-Workout"},
+                {"Widget", "Widget"},
+                {"Brand ~ Tilde Thing Holder", "Brand Thing Holder"},
+                {"", ""},
+                {"   ", "   "},
+        };
+        for (String[] c : shortNames) eq("shortName " + c[0], c[1], PriceDropModel.shortName(c[0]));
+        eq("shortName null", "", PriceDropModel.shortName(null));
+        eq("shortName new item", "Zorblax Quantum Widget Holder", PriceDropModel.shortName("Zorblax Quantum Widget Holder, Large"));
         System.out.println("PRICE_DROP_TESTS_PASSED count=" + passed);
     }
 }

@@ -227,4 +227,65 @@ public final class PriceDropModel {
             throw new IllegalArgumentException("Invalid row.");
         }
     }
+
+    // PB-400: table label generated from the store title (no product lists). Mirrors web
+    // pricedrop-model.js pdShortName exactly (shared test cases in PriceDropTest / pb400-shortname).
+    private static final java.util.regex.Pattern SN_SPEC = java.util.regex.Pattern.compile(
+            "(?i)^(?:[\\d.,/+-]+[a-z\"']{0,5}(?:/[\\d.]+[a-z]{0,3})?|\\d+-[a-z]+|x)$");
+    private static final java.util.regex.Pattern SN_UNIT = java.util.regex.Pattern.compile(
+            "(?i)^(?:in|inch|inches|ft|feet|foot|cu|mm|cm|oz|fl|lb|lbs|gal|mil|pcs|pc|ct|count|pack|qty|mah|gb|tb)\\.?$");
+    private static final java.util.regex.Pattern SN_CUT = java.util.regex.Pattern.compile(
+            "(?i)\\s(?:with|for|featuring|includes?|by)\\s|\\b(?:set|pack|box|case|bag) of\\b|\\b(?:king|queen|twin|kids?|men|women|adults?|him|her)\\b");
+    private static final java.util.regex.Pattern SN_STOP = java.util.regex.Pattern.compile("(?i)^(?:to|and|or|of|the|&|a|an|in|on)$");
+    private static final java.util.regex.Pattern SN_WORD = java.util.regex.Pattern.compile("^[A-Z][a-z'][A-Za-z'+]*$");
+    private static final java.util.regex.Pattern SN_PAIR = java.util.regex.Pattern.compile("\\b(?:Over|On|In) Ear\\b|\\bNoise Cancell?ing\\b");
+
+    public static String shortName(String title) {
+        String raw = title == null ? "" : title;
+        String t = raw.replaceAll("\\([^)]*\\)", " ").replaceAll("(?U)\\s+", " ").trim();
+        java.util.regex.Matcher pm = SN_PAIR.matcher(t);
+        StringBuffer sb = new StringBuffer();
+        while (pm.find()) pm.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(pm.group().replaceFirst(" ", "\u00a0")));
+        pm.appendTail(sb);
+        t = sb.toString();
+        String[] parts = t.split(" [-\\u2013\\u2014] ", -1);
+        List<String> lead = new ArrayList<>();
+        for (String w : parts[0].split(" ")) if (!w.isEmpty()) lead.add(w);
+        List<String> brand;
+        String body;
+        if (parts.length > 1 && lead.size() <= 3) {
+            brand = new ArrayList<>(lead.subList(0, Math.min(2, lead.size())));
+            body = parts[1];
+        } else {
+            int n = lead.size() > 2 && SN_WORD.matcher(lead.get(0)).matches() && SN_WORD.matcher(lead.get(1)).matches() ? 2 : Math.min(1, lead.size());
+            brand = new ArrayList<>(lead.subList(0, n));
+            body = String.join(" ", lead.subList(n, lead.size()));
+        }
+        body = body.split("[,:;|]", -1)[0];
+        java.util.regex.Matcher cm = SN_CUT.matcher(body);
+        if (cm.find() && cm.start() > 0) body = body.substring(0, cm.start());
+        List<String> words = new ArrayList<>();
+        String letter = "";
+        for (String w : body.split(" ")) {
+            if (w.isEmpty()) continue;
+            if (SN_SPEC.matcher(w).matches() || SN_UNIT.matcher(w).matches()) {
+                if (words.size() >= 2 && w.matches("(?s).*[A-Za-z].*")) break;
+                continue;
+            }
+            if (w.matches("[A-Z]")) {
+                if (!words.isEmpty()) words.set(words.size() - 1, words.get(words.size() - 1) + " " + w);
+                else letter += w + " ";
+            } else {
+                words.add(letter + w);
+                letter = "";
+            }
+        }
+        while (!words.isEmpty() && SN_STOP.matcher(words.get(words.size() - 1)).matches()) words.remove(words.size() - 1);
+        List<String> product = new ArrayList<>(words.subList(Math.max(0, words.size() - 2), words.size()));
+        while (!product.isEmpty() && SN_STOP.matcher(product.get(0)).matches()) product.remove(0);
+        brand.addAll(product);
+        String out = String.join(" ", brand).replace('\u00a0', ' ');
+        if (!out.isEmpty()) return out;
+        return !t.isEmpty() ? t.replace('\u00a0', ' ') : raw;
+    }
 }
