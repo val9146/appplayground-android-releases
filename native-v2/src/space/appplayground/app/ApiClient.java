@@ -272,13 +272,20 @@ public final class ApiClient {
         public final List<Models.ReportRow> reports;
         /** PB-274: settlements lane only ({itemId: "archived"|"deleted"}); empty elsewhere. */
         public final Map<String, String> settleStates;
+        /** PB-373: unread reports with change summaries (empty on an older server). */
+        public final List<Models.WhatsNew> whatsNew;
         public LanePayload(String today, List<Models.ReportRow> reports) {
             this(today, reports, new java.util.HashMap<String, String>());
         }
         public LanePayload(String today, List<Models.ReportRow> reports, Map<String, String> settleStates) {
+            this(today, reports, settleStates, new java.util.ArrayList<Models.WhatsNew>());
+        }
+        public LanePayload(String today, List<Models.ReportRow> reports, Map<String, String> settleStates,
+                           List<Models.WhatsNew> whatsNew) {
             this.today = today;
             this.reports = reports;
             this.settleStates = settleStates;
+            this.whatsNew = whatsNew;
         }
     }
 
@@ -290,7 +297,7 @@ public final class ApiClient {
         }
         try {
             return new LanePayload(Models.parseLaneToday(r.body), Models.parseLaneReports(r.body),
-                    Models.parseSettlementsState(r.body));
+                    Models.parseSettlementsState(r.body), Models.parseWhatsNew(r.body));
         } catch (Exception e) {
             throw new ApiException(500, "Could not parse " + Models.laneTitle(lane));
         }
@@ -308,6 +315,22 @@ public final class ApiClient {
         checkAuth(r);
         if (r.code < 200 || r.code >= 300) {
             throw new ApiException(r.code, Models.parseErrorMessage(r.body, "Could not mark report read."));
+        }
+        try {
+            Models.UnreadUpdate u = Models.parseUnread(r.body);
+            store.saveUnreadCache(u.unread, u.unreadTotal, null);
+            return u;
+        } catch (Exception e) {
+            throw new ApiException(500, "Invalid unread update.");
+        }
+    }
+
+    /** PB-373: "Clear New" for a whole lane (POST /api/:lane/read-all). */
+    public Models.UnreadUpdate markAllRead(String lane) throws IOException {
+        HttpResp r = request("POST", "/api/" + lane + "/read-all", "{}", true);
+        checkAuth(r);
+        if (r.code < 200 || r.code >= 300) {
+            throw new ApiException(r.code, Models.parseErrorMessage(r.body, "Could not clear new reports."));
         }
         try {
             Models.UnreadUpdate u = Models.parseUnread(r.body);
@@ -502,6 +525,20 @@ public final class ApiClient {
             // 2xx means it was recorded even if the body is unreadable.
             return new ReturnDecisions.Result(r.code == 201, id, null);
         }
+    }
+
+    /** PB-393: POST /api/pricedrop/decision { date, row_id, ok_to_contact } (owner session). */
+    public void decidePriceDrop(String date, String rowId, boolean ok) throws IOException {
+        String body;
+        try {
+            body = PriceDropModel.payload(date, rowId, ok);
+        } catch (IllegalArgumentException e) {
+            throw new ApiException(400, e.getMessage());
+        }
+        HttpResp r = request("POST", PriceDropModel.DECISION_PATH, body, true);
+        checkAuth(r);
+        if (r.code < 200 || r.code >= 300)
+            throw new ApiException(r.code, Models.parseErrorMessage(r.body, "Could not save your decision."));
     }
 
     /** GET /api/returns/decisions -> every decision (newest first). */
@@ -733,6 +770,26 @@ public final class ApiClient {
         String name = fileName == null ? "" : fileName.replaceAll("[^A-Za-z0-9 ._()-]", "_").replaceAll("^[ .]+", "");
         if (name.isEmpty()) name = "travel-attachment";
         if (name.length() > 120) name = name.substring(name.length() - 120);
+        return download(ctx, path, name, type, "Attachment not found.", "Could not download attachment");
+    }
+
+    /**
+     * PB-393 v2.6.15: Price Drop Report export (/api/reports/pricedrop/<date>/price_drop/export/<format>,
+     * the server's PB-296 renderers) to Downloads, like a Travel attachment.
+     */
+    public PdfResult downloadPriceDropExport(Context ctx, String key, String format) throws IOException {
+        String[] p = Comments.keyParts(key);
+        int f = java.util.Arrays.asList("pdf", "xlsx", "json", "md").indexOf(format);
+        if (p == null || p[2] != null || f < 0 || !p[0].matches("^\\d{4}-\\d{2}-\\d{2}$") || !PriceDropModel.TYPE.equals(p[1]))
+            throw new ApiException(400, "This report cannot be exported.");
+        String[] mime = {"application/pdf", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "application/json", "text/markdown"};
+        return download(ctx, "/api/reports/pricedrop/" + p[0] + "/" + p[1] + "/export/" + format,
+                "Price-Drop-Report-" + p[0] + "." + format, mime[f], "This report is no longer available.", "Could not export the report");
+    }
+
+    /** Streams an owner-session GET to Downloads (MediaStore on Android 10+). */
+    private PdfResult download(Context ctx, String path, String name, String type, String notFound, String failed) throws IOException {
         String cookie = store.getCookie();
         if (cookie == null) throw new ApiException(401, "Sign in required");
         URL url = new URL(Models.ORIGIN + path);
@@ -749,8 +806,8 @@ public final class ApiClient {
                 store.clear();
                 throw new ApiException(401, "Session expired");
             }
-            if (code == 404) throw new ApiException(404, "Attachment not found.");
-            if (code < 200 || code >= 300) throw new ApiException(code, "Could not download attachment (HTTP " + code + ").");
+            if (code == 404) throw new ApiException(404, notFound);
+            if (code < 200 || code >= 300) throw new ApiException(code, failed + " (HTTP " + code + ").");
             InputStream in = conn.getInputStream();
             if (Build.VERSION.SDK_INT >= 29) {
                 ContentResolver cr = ctx.getContentResolver();

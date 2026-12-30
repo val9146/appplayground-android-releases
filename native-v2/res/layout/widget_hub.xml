@@ -216,15 +216,16 @@
             <ImageView
                 android:layout_width="22dp"
                 android:layout_height="22dp"
-                android:contentDescription="Delivery"
+                android:contentDescription="Parcel Director"
                 android:src="@drawable/ic_w_delivery" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="3dp"
-                android:singleLine="true"
-                android:text="Delivery"
+                android:maxLines="2"
+                android:gravity="center"
+                android:text="Parcel Director"
                 android:textColor="@color/text_light"
                 android:textSize="11sp"
                 android:textStyle="bold" />

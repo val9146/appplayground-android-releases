@@ -234,6 +234,12 @@ public final class Offers {
         public boolean shopped;
         public Double value;
         public String hay;
+        /** PB-375: first "<number>%" in the offer (Top % Off); null = no % rate. */
+        public Double pct;
+        /** PB-375: absent from every section of the previous offers_v2 report (Newest Added). */
+        public boolean newest;
+        /** PB-375: one distinct offer = one All Active row (merchant + offer + sorted cards + expiry). */
+        public String distinct = "";
 
         public String field(String key) {
             switch (key) {
@@ -316,11 +322,19 @@ public final class Offers {
         h.append(sep).append(i.shopped ? "shopped before" : "");
         for (Object v : i.more.values()) h.append(sep).append(v instanceof String ? (String) v : String.valueOf(v));
         i.hay = h.toString().toLowerCase(Locale.ROOT);
+        i.pct = offerPct(r.opt("cashback_offer"));
+        i.distinct = distinctKey(i);
         return i;
     }
 
     /** Flat rows. offers_v2 -> its 4 sections in PDF order; anything else -> legacy offers[]. */
     public static List<Item> items(JSONObject data, String type) {
+        return items(data, type, null);
+    }
+
+    /** PB-375: as items(data, type); prevKeys = previousKeys(previous offers_v2 report) marks rows
+     *  absent from it as newest (offers_v2 only; null / empty marks nothing). */
+    public static List<Item> items(JSONObject data, String type, Set<String> prevKeys) {
         List<Item> out = new ArrayList<>();
         if (data == null) return out;
         int order = 0;
@@ -334,6 +348,8 @@ public final class Offers {
                     if (o != null) out.add(rowOf(o, s.id, order++, false, match));
                 }
             }
+            if (prevKeys != null && !prevKeys.isEmpty())
+                for (Item it : out) it.newest = !prevKeys.contains(diffKey(it.merchant, it.offer));
         } else {
             JSONArray a = data.optJSONArray("offers");
             if (a != null)
@@ -366,16 +382,21 @@ public final class Offers {
         public boolean quicken = false;
         /** PB-292: only rows the owner shopped at previously. */
         public boolean shopped = false;
+        /** PB-375 quick filters: Newest Added, Top % Off. */
+        public boolean newest = false, toppct = false;
 
         public boolean active() {
             return !q.isEmpty() || !sec.isEmpty() || !issuer.isEmpty() || !card.isEmpty() || !exp.isEmpty()
-                    || !sort.isEmpty() || !category.isEmpty() || !status.isEmpty() || quicken || shopped;
+                    || !sort.isEmpty() || !category.isEmpty() || !status.isEmpty() || quicken || shopped
+                    || newest || toppct;
         }
 
         public void reset() {
             q = sec = issuer = card = exp = sort = category = status = "";
             quicken = false;
             shopped = false;
+            newest = false;
+            toppct = false;
         }
     }
 
@@ -407,14 +428,27 @@ public final class Offers {
             if (f.shopped && !it.shopped) continue;
             if (!f.category.isEmpty() && !f.category.equals(it.category)) continue;
             if (!f.status.isEmpty() && !f.status.equals(it.status)) continue;
+            if (f.newest && !it.newest) continue;
+            if (f.toppct && it.pct == null) continue;
             boolean all = true;
             for (String w : words) if (!w.isEmpty() && !it.hay.contains(w)) { all = false; break; }
             if (!all) continue;
             out.add(it);
         }
-        sort(out, f.sort);
+        if (f.toppct) Collections.sort(out, TOP_PCT);
+        else sort(out, f.sort);
         return out;
     }
+
+    /** PB-375 Top % Off order: rate desc -> soonest expiry (no expiry last) -> PDF order. */
+    public static final Comparator<Item> TOP_PCT = (x, y) -> {
+        double a = x.pct == null ? Double.NEGATIVE_INFINITY : x.pct, b = y.pct == null ? Double.NEGATIVE_INFINITY : y.pct;
+        int r = Double.compare(b, a);
+        if (r != 0) return r;
+        long ea = x.exp == null ? Long.MAX_VALUE : x.exp, eb = y.exp == null ? Long.MAX_VALUE : y.exp;
+        r = Long.compare(ea, eb);
+        return r != 0 ? r : Integer.compare(x.order, y.order);
+    };
 
     public static void sort(List<Item> list, String sort) {
         Comparator<Item> byOrder = (x, y) -> Integer.compare(x.order, y.order);
@@ -451,6 +485,9 @@ public final class Offers {
         public final List<String> cards = new ArrayList<>();
         public final List<String> categories = new ArrayList<>();
         public final List<String> statuses = new ArrayList<>();
+        /** PB-375: report-level totals for the two quick filters; canNewest = an earlier report to compare. */
+        public int newestRows, newestOffers, pctRows, pctOffers;
+        public boolean canNewest;
     }
 
     public static Facets facets(List<Item> items) {
@@ -459,7 +496,24 @@ public final class Offers {
 
     /** PB-292: as facets(items) plus hasShopped = hasShoppedHistory(data) || any row shopped. */
     public static Facets facets(List<Item> items, JSONObject data) {
+        return facets(items, data, null);
+    }
+
+    /** PB-375: prevKeys as passed to items(...) (canNewest = an earlier report to compare). */
+    public static Facets facets(List<Item> items, JSONObject data, Set<String> prevKeys) {
         Facets f = new Facets();
+        List<Item> newL = new ArrayList<>(), pctL = new ArrayList<>();
+        boolean v2rows = false;
+        for (Item i : items) {
+            if (i.newest) newL.add(i);
+            if (i.pct != null) pctL.add(i);
+            if (!"legacy".equals(i.sec)) v2rows = true;
+        }
+        f.newestRows = newL.size();
+        f.newestOffers = distinctCount(newL);
+        f.pctRows = pctL.size();
+        f.pctOffers = distinctCount(pctL);
+        f.canNewest = prevKeys != null && !prevKeys.isEmpty() && v2rows;
         f.hasShopped = hasShoppedHistory(data);
         Set<String> secs = new LinkedHashSet<>(), iss = new LinkedHashSet<>();
         TreeSet<String> cards = new TreeSet<>(String.CASE_INSENSITIVE_ORDER),
@@ -749,6 +803,103 @@ public final class Offers {
             }
         }
         return false;
+    }
+
+    // ---- PB-375: "Newest Added" + "Top % Off" ------------------------------------------
+    // Mirrors offers-model.js (PCT_RE / offerPct, offerDiffKey, previousKeys,
+    // previousOffersReport, distinct, distinctCount); keep the rules identical.
+    // Whitespace is the JS \s set (WS) so NBSP etc. behave exactly like the web.
+
+    /** JS /(\d+(?:\.\d+)?)\s*%/ ; \d is ASCII in both engines, \s is the JS set. */
+    public static final Pattern PCT_RATE = Pattern.compile("([0-9]+(?:\\.[0-9]+)?)" + WS + "*%");
+    private static final Pattern WS_RUN = Pattern.compile(WS + "+");
+
+    /** Top % Off: the FIRST "<number>%" in the offer text; null when none or <= 0. */
+    public static Double offerPct(Object offer) {
+        Matcher m = PCT_RATE.matcher(mstr(offer));
+        if (!m.find()) return null;
+        try {
+            double d = Double.parseDouble(m.group(1));
+            return !Double.isNaN(d) && !Double.isInfinite(d) && d > 0 ? d : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** lowercase -> collapse whitespace runs to one space -> trim (JS-compatible whitespace). */
+    private static String diffNorm(Object v) {
+        return jsTrim(WS_RUN.matcher(mstr(v).toLowerCase(Locale.ROOT)).replaceAll(" "));
+    }
+
+    /** Newest Added key: normalized merchant + U+0001 + normalized offer (cards ignored). */
+    public static String diffKey(Object merchant, Object offer) {
+        return diffNorm(merchant) + "\u0001" + diffNorm(offer);
+    }
+
+    /** Keys over every section of the previous offers_v2 report (empty = nothing to compare). */
+    public static Set<String> previousKeys(JSONObject prevData) {
+        Set<String> out = new java.util.HashSet<>();
+        if (prevData == null) return out;
+        for (Section s : SECTIONS) {
+            JSONArray a = prevData.optJSONArray(s.key);
+            if (a == null) continue;
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.optJSONObject(i);
+                if (o != null) out.add(diffKey(o.opt("merchant"), o.opt("cashback_offer")));
+            }
+        }
+        return out;
+    }
+
+    /** -1 / 0 / 1 by date, then revision, then updated_at (web rowCmp). */
+    static int rowCmp(Models.ReportRow a, Models.ReportRow b) {
+        String da = Models.dateOf(a), db = Models.dateOf(b);
+        if (da == null) da = "";
+        if (db == null) db = "";
+        int c = da.compareTo(db);
+        if (c != 0) return c < 0 ? -1 : 1;
+        if (a.revision != b.revision) return a.revision < b.revision ? -1 : 1;
+        String ua = a.updatedAt == null ? "" : a.updatedAt, ub = b.updatedAt == null ? "" : b.updatedAt;
+        c = ua.compareTo(ub);
+        return c == 0 ? 0 : c < 0 ? -1 : 1;
+    }
+
+    /** Newest offers_v2 day/ report of the lane that is older than current (null = none). */
+    public static Models.ReportRow previousV2(List<Models.ReportRow> rows, Models.ReportRow current) {
+        if (rows == null || current == null) return null;
+        Models.ReportRow best = null;
+        for (Models.ReportRow r : rows) {
+            if (r == null || r == current || !isV2(r.reportType) || r.key == null || !r.key.startsWith("day/")) continue;
+            if (r.key.equals(current.key) && rowCmp(r, current) == 0) continue;
+            if (rowCmp(r, current) >= 0) continue;
+            if (best == null || rowCmp(r, best) > 0) best = r;
+        }
+        return best;
+    }
+
+    private static String wsKeep(String s) {
+        return WS_RUN.matcher(mstr(s)).replaceAll(" ");
+    }
+
+    /** Exact merchant + offer + sorted card list + expiry (whitespace collapsed, case kept). */
+    static String distinctKey(Item i) {
+        List<String> cs = new ArrayList<>();
+        for (String c : i.cardList) cs.add(wsKeep(c));
+        Collections.sort(cs);
+        return wsKeep(i.merchant) + "\u0001" + wsKeep(i.offer) + "\u0001" + String.join(";", cs) + "\u0001" + wsKeep(i.expires);
+    }
+
+    public static int distinctCount(List<Item> list) {
+        Set<String> s = new java.util.HashSet<>();
+        if (list != null) for (Item i : list) s.add(i.distinct);
+        return s.size();
+    }
+
+    /** "50%", "2.5%", "8.75%". */
+    public static String pctText(Double p) {
+        if (p == null) return "";
+        java.text.DecimalFormat df = new java.text.DecimalFormat("#,##0.##", java.text.DecimalFormatSymbols.getInstance(Locale.US));
+        return df.format(p) + "%";
     }
 
     // ---- PB-276 / lane defaults ----------------------------------------------------

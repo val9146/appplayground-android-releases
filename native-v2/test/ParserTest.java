@@ -53,7 +53,13 @@ public class ParserTest {
         eq("lanes.apps.size", 4, ls.apps.size());
         eq("lanes.apps[0].ssoSlug", "rcalc", ls.apps.get(0).ssoSlug);
         eq("lanes.apps[1].ssoSlug", "options", ls.apps.get(1).ssoSlug);
-        eq("lanes.apps[2].ssoSlug", null, ls.apps.get(2).ssoSlug);
+        eq("lanes.apps[2].ssoSlug", "delivery", ls.apps.get(2).ssoSlug);
+        String deliveryUrl = "https://appplayground.space/api/sso/launch/delivery";
+        eq("delivery.label", "Parcel Director", ls.apps.get(2).label);
+        eq("delivery.url", deliveryUrl, ls.apps.get(2).url);
+        eq("delivery.slug", "delivery", Models.inferSsoSlug(deliveryUrl));
+        Models.LanesState duplicate = Models.parseLanes("{\"lanes\":[],\"apps\":[{\"label\":\"Parcel Director\",\"url\":\"" + deliveryUrl + "\"}]}");
+        eq("delivery.dedup", 3, duplicate.apps.size());
         eq("badge(0)", "", Models.badgeText(0));
         eq("badge(1)", "new", Models.badgeText(1));
         eq("badge(4)", "4", Models.badgeText(4));
@@ -636,7 +642,7 @@ public class ParserTest {
             ok("settle.swipe.directionLock", sw.contains("Math.abs(dx) > Math.abs(dy) * 1.2f") && sw.contains("requestDisallowInterceptTouchEvent(true)"));
             ok("settle.swipe.snapBack", sw.contains("translationX(0)"));
             ok("settle.swipe.colors", sw.contains("ARCHIVE_COLOR") && sw.contains("RESTORE_COLOR") && sw.contains("DELETE_COLOR"));
-            ok("settle.version", mf.contains("android:versionCode=\"21\"") && mf.contains("android:versionName=\"2.6.11\""));
+            ok("settle.version", mf.contains("android:versionCode=\"25\"") && mf.contains("android:versionName=\"2.6.15\""));
             ok("settle.noWebView", !sw.contains("android.webkit") && !rr.contains("android.webkit"));
         }
 
@@ -762,6 +768,65 @@ public class ParserTest {
             ok("wired.visibleTypes", ma2.contains("Models.visibleReportTypes(laneId, rows)") && ma2.contains("← Active / Archived claims"));
             ok("wired.lifeCard", rr2.contains("buildLifeCard(ctx, le)") && rr2.contains("\"Life expectancy & how to extend it\""));
             ok("wired.noData", rr2.contains("\"No data yet: \""));
+        }
+
+        // ---- PB-373: What's New (whats_new) + Clear New ---------------------------
+        {
+            String lane = "{\"today\":\"2026-12-28\",\"reports\":["
+                    + "{\"key\":\"day/2026-12-28/travel_overview\",\"date\":\"2026-12-28\",\"report_type\":\"travel_overview\",\"revision\":1,\"unread\":true,\"data\":{}},"
+                    + "{\"key\":\"day/2026-12-28/trip_brief/A3053\",\"date\":\"2026-12-28\",\"report_type\":\"trip_brief\",\"revision\":1,\"unread\":true,\"data\":{}},"
+                    + "{\"key\":\"day/2026-12-27/trip_brief/A3053\",\"date\":\"2026-12-27\",\"report_type\":\"trip_brief\",\"revision\":1,\"unread\":false,\"data\":{}},"
+                    + "{\"key\":\"rolling/2026-11-01/travel_overview\",\"report_type\":\"travel_overview\",\"revision\":1,\"unread\":true,\"data\":{}}],"
+                    + "\"whats_new\":[{\"key\":\"day/2026-12-28/trip_brief/A3053\",\"revision\":1,\"name\":\"Trip brief A3053 · Dec 28\","
+                    + "\"title\":\"A3053 Punta Cana packing brief\",\"heading\":\"New for Dec 28 · compared with Dec 27\",\"summary\":\"2 changes: Weather, Packing / docs\","
+                    + "\"updated_at\":\"2026-12-28T12:20:00Z\",\"updated_ct\":\"Dec 28, 6:20 AM CT\",\"kind\":\"new_day\",\"sections\":["
+                    + "{\"section\":\"Weather\",\"items\":[{\"change\":\"changed\",\"text\":\"Punta Cana · Dec 28 · high °F: changed from 84 to 86\"}],\"more\":0},"
+                    + "{\"section\":\"Packing / docs\",\"items\":[{\"change\":\"added\",\"text\":\"Added Swimsuits\"}],\"more\":3}]},"
+                    + "{\"key\":\"day/2026-12-28/travel_overview\",\"revision\":1,\"name\":\"Travel overview · Dec 28\",\"heading\":\"New report\",\"summary\":\"New report: Travel overview\","
+                    + "\"updated_at\":\"2026-12-28T12:19:00Z\",\"updated_ct\":\"Dec 28, 6:19 AM CT\",\"kind\":\"new\",\"sections\":[]},{\"bad\":1}]}";
+            List<Models.WhatsNew> wn = Models.parseWhatsNew(lane);
+            eq("wn.count", 2, wn.size());
+            Models.WhatsNew b = wn.get(0);
+            eq("wn.name", "Trip brief A3053 · Dec 28", b.name);
+            eq("wn.title", "A3053 Punta Cana packing brief", b.title);
+            eq("wn.ct", "Dec 28, 6:20 AM CT", b.updatedCt);
+            eq("wn.sections", 2, b.sections.size());
+            eq("wn.section", "Packing / docs", b.sections.get(1).section);
+            eq("wn.more", 3, b.sections.get(1).more);
+            eq("wn.line.change", "added", b.sections.get(1).items.get(0).change);
+            eq("wn.line.strip", "Swimsuits", Models.wnLineText(b.sections.get(1).items.get(0)));
+            eq("wn.line.keep", "Punta Cana · Dec 28 · high °F: changed from 84 to 86", Models.wnLineText(b.sections.get(0).items.get(0)));
+            ok("wn.title.null", wn.get(1).title == null);
+            // Older server / malformed payloads never break the lane.
+            eq("wn.absent", 0, Models.parseWhatsNew("{\"reports\":[]}").size());
+            eq("wn.malformed", 0, Models.parseWhatsNew("not json").size());
+            eq("wn.notArray", 0, Models.parseWhatsNew("{\"whats_new\":{}}").size());
+
+            // Unread count for "N new" ignores the report on screen and non-day keys.
+            List<Models.ReportRow> rows = Models.parseLaneReports(lane);
+            Models.ReportRow ov = Models.rowForKey(rows, "day/2026-12-28/travel_overview");
+            eq("wn.unreadOthers.overviewOnScreen", 1, Models.unreadOthers(rows, ov));
+            eq("wn.unreadOthers.none", 2, Models.unreadOthers(rows, null));
+            ok("wn.rowForKey.missing", Models.rowForKey(rows, "day/x") == null);
+
+            // Merge keeps shown entries until cleared; newer revision replaces; newest first.
+            List<Models.WhatsNew> kept = Models.mergeWhatsNew(wn, new java.util.ArrayList<Models.WhatsNew>());
+            eq("wn.merge.kept", 2, kept.size());
+            String upd = "{\"whats_new\":[{\"key\":\"day/2026-12-28/travel_overview\",\"revision\":2,\"name\":\"Travel overview · Dec 28\","
+                    + "\"heading\":\"Updated · revision 2 (was 1)\",\"summary\":\"1 change: Notes\",\"updated_at\":\"2026-12-28T13:00:00Z\",\"sections\":[]}]}";
+            List<Models.WhatsNew> merged = Models.mergeWhatsNew(kept, Models.parseWhatsNew(upd));
+            eq("wn.merge.size", 2, merged.size());
+            eq("wn.merge.newestFirst", "day/2026-12-28/travel_overview", merged.get(0).key);
+            eq("wn.merge.replaced", 2, merged.get(0).revision);
+            eq("wn.merge.nullSafe", 1, Models.mergeWhatsNew(null, Models.parseWhatsNew(upd)).size());
+
+            String ma = new String(java.nio.file.Files.readAllBytes(new java.io.File("src/space/appplayground/app/MainActivity.java").toPath()), "UTF-8");
+            String api = new String(java.nio.file.Files.readAllBytes(new java.io.File("src/space/appplayground/app/ApiClient.java").toPath()), "UTF-8");
+            ok("wn.api.readAll", api.contains("\"/api/\" + lane + \"/read-all\", \"{}\", true"));
+            ok("wn.api.parse", api.contains("Models.parseWhatsNew(r.body)"));
+            ok("wn.wired.clear", ma.contains("api.markAllRead(laneId)") && ma.contains("ReportNotifier.clearLane(getApplicationContext(), laneId)"));
+            ok("wn.wired.card", countOf(ma, "whatsNewCard(") >= 4 && ma.contains("WhatsNewCard.headerStrip("));
+            ok("wn.wired.merge", ma.contains("Models.mergeWhatsNew(laneWhatsNew.get(laneId), payload.whatsNew)"));
         }
 
         System.out.println("ALL_TESTS_PASSED count=" + passed + " cards_2800_parse_and_filter_ms=" + dt);

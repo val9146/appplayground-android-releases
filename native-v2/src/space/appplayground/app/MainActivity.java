@@ -132,6 +132,9 @@ public class MainActivity extends Activity {
     private boolean settingsFetchInFlight = false;
     private final Map<String, List<Models.ReportRow>> laneReports = new HashMap<>();
     private final Map<String, String> laneToday = new HashMap<>();
+    /** PB-373: What's New entries shown per lane (kept until Clear New). */
+    private final Map<String, List<Models.WhatsNew>> laneWhatsNew = new HashMap<>();
+    private String wnBusyLane = null;
     private Models.ReportRow selectedRow = null;
     private boolean searchLoading = false;
 
@@ -151,6 +154,9 @@ public class MainActivity extends Activity {
     private String settleSide = Models.SIDE_ACTIVE;
     /** PB-338: Website Analytics "This week" (active) / "Archive" (archived) toggle; own state, not claimsSide / settleSide. */
     private String repSide = Models.SIDE_ACTIVE;
+    // PB-393: Price Drop Report side and the row whose "OK to contact vendor" is saving.
+    private String pdSide = Models.SIDE_ACTIVE;
+    private String pdBusyRow = null;
     private int settleBusy = 0;
     private final Set<String> settleOpenNotes = new java.util.HashSet<>();
     private boolean settleDetailsOpen = false;
@@ -1577,6 +1583,7 @@ public class MainActivity extends Activity {
         selectedRow = null;
         activeReportType = null;
         activeReturnFilter = "All";
+        laneWhatsNew.remove(laneId);
         claimErrFp = null;
         claimErrMsg = null;
         pendingDetailScrollY = -1;
@@ -1592,6 +1599,7 @@ public class MainActivity extends Activity {
                 ui.post(() -> {
                     laneReports.put(laneId, payload.reports);
                     laneToday.put(laneId, payload.today);
+                    laneWhatsNew.put(laneId, Models.mergeWhatsNew(laneWhatsNew.get(laneId), payload.whatsNew));
                     // In-flight settlement changes win over an older snapshot.
                     if ("settlements".equals(laneId) && settleBusy == 0) settleStates = payload.settleStates;
                     if (laneId.equals(activeLane) && currentTab == Tab.REPORTS) {
@@ -1678,6 +1686,11 @@ public class MainActivity extends Activity {
         tCol.addView(t);
         tCol.addView(s);
         topBar.addView(tCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        // PB-373: "N new" + Clear New whenever the lane has unread reports.
+        View wnStrip = WhatsNewCard.headerStrip(this, Models.unreadOthers(laneReports.get(laneId), selectedRow),
+                laneId.equals(wnBusyLane), wnActions(laneId));
+        if (wnStrip != null) topBar.addView(wnStrip);
 
         Button refBtn = UiKit.outlineButton(this, "Refresh");
         refBtn.setOnClickListener(v -> fetchLane(laneId, true));
@@ -1827,6 +1840,14 @@ public class MainActivity extends Activity {
                     : (lanesState != null ? lanesState.today : "");
             View cardsHeader = ReportKit.header(this, laneId, rows, selectedRow, ReportKit.state(laneId, selectedRow),
                     Models.newestOfType(rows, selectedRow.reportType), r -> openLaneRow(laneId, r));
+            View cardsWn = whatsNewCard(laneId, rows);
+            if (cardsWn != null) {
+                LinearLayout withWn = new LinearLayout(this);
+                withWn.setOrientation(LinearLayout.VERTICAL);
+                withWn.addView(cardsHeader, UiKit.matchWrap(0));
+                withWn.addView(cardsWn, UiKit.matchWrap(12));
+                cardsHeader = withWn;
+            }
             // PB-291: the comment card is the last ListView footer of the offers screen.
             View cardsFooter = null;
             if (prepareCommentCard(laneId, selectedRow)) {
@@ -1836,6 +1857,9 @@ public class MainActivity extends Activity {
                 commentCard.attachTo(holder, UiKit.matchWrap(0));
                 cardsFooter = holder;
             }
+            // PB-375: "Newest Added" diffs against the newest offers_v2 report older than this one
+            // (taken from the lane rows already loaded; no new request).
+            offersState.prev = Offers.previousV2(rows, selectedRow);
             View cardsView = OffersScreen.build(this, selectedRow, cardsToday, wide, offersState, cardsHeader, cardsFooter);
             cardsView.setPadding(pad, UiKit.dp(this, 10), pad, 0);
             page.addView(cardsView, new LinearLayout.LayoutParams(
@@ -1857,6 +1881,9 @@ public class MainActivity extends Activity {
             body.addView(ReportKit.header(this, laneId, rows, selectedRow, ReportKit.state(laneId, selectedRow),
                     Models.newestOfType(rows, selectedRow.reportType), r -> openLaneRow(laneId, r)), UiKit.matchWrap(0));
         }
+        // PB-373: What's New card at the top of the report.
+        View wnCard = whatsNewCard(laneId, rows);
+        if (wnCard != null) body.addView(wnCard, UiKit.matchWrap(designLane ? 12 : 0));
 
         // Optional rollup metrics banner (PB-289: clean table for non-stock lanes)
         if (designLane && selectedRow.metrics != null && selectedRow.metrics.length() > 0) {
@@ -2001,6 +2028,21 @@ public class MainActivity extends Activity {
                     ReportRenderers.renderGeneric(this, body, laneId, selectedRow, wide);
                 }
                 break;
+            case "pricedrop":
+                if (PriceDropModel.TYPE.equals(selectedRow.reportType) && selectedRow.metrics == null) {
+                    final Models.ReportRow pdRow = selectedRow;
+                    PriceDropReport.render(this, body, selectedRow, wide, pdSide, pdBusyRow, new PriceDropReport.Actions() {
+                        @Override public void onSide(String side) {
+                            pdSide = Models.SIDE_ARCHIVED.equals(side) ? Models.SIDE_ARCHIVED : Models.SIDE_ACTIVE;
+                            rerenderDetailKeepScroll();
+                        }
+                        @Override public void onOkToContact(String rowId, boolean ok) { decidePriceDrop(pdRow, rowId, ok); }
+                        @Override public void onExport(String format) { exportPriceDrop(pdRow, format); }
+                    });
+                } else {
+                    ReportRenderers.renderGeneric(this, body, laneId, selectedRow, wide);
+                }
+                break;
             default:
                 ReportRenderers.renderGeneric(this, body, laneId, selectedRow, wide);
                 break;
@@ -2033,6 +2075,64 @@ public class MainActivity extends Activity {
     private void addCommentCard(LinearLayout parent, String laneId, Models.ReportRow row) {
         if (!prepareCommentCard(laneId, row)) return;
         commentCard.attachTo(parent, UiKit.matchWrap(UiKit.dp(this, 16)));
+    }
+
+    // ---- PB-373: What's New + Clear New ---------------------------------------------
+
+    private WhatsNewCard.Actions wnActions(final String laneId) {
+        return new WhatsNewCard.Actions() {
+            @Override public void onOpen(Models.ReportRow r) {
+                if ("travel".equals(laneId)) {
+                    if (!TravelModel.isBrief(r)) travelState.view = "overview";
+                    selectedRow = r;
+                    renderReportDetailScreen("travel");
+                    markCurrentReadIfNeeded("travel", r);
+                } else openLaneRow(laneId, r);
+            }
+            @Override public void onClear() { clearNew(laneId); }
+        };
+    }
+
+    private View whatsNewCard(String laneId, List<Models.ReportRow> rows) {
+        return WhatsNewCard.build(this, laneWhatsNew.get(laneId), rows, selectedRow,
+                laneId.equals(wnBusyLane), wnActions(laneId));
+    }
+
+    /** Marks every report of the lane read on the server (POST /api/:lane/read-all). */
+    private void clearNew(final String laneId) {
+        if (wnBusyLane != null) return;
+        wnBusyLane = laneId;
+        rerenderDetailKeepScroll();
+        bg.execute(() -> {
+            try {
+                Models.UnreadUpdate u = api.markAllRead(laneId);
+                ui.post(() -> {
+                    wnBusyLane = null;
+                    laneWhatsNew.remove(laneId);
+                    if (lanesState != null) {
+                        lanesState = new Models.LanesState(
+                                lanesState.today, lanesState.lanes, lanesState.apps, u.unread, u.unreadTotal);
+                    }
+                    try { ReportNotifier.clearLane(getApplicationContext(), laneId); } catch (Exception ignored) {}
+                    WidgetHelper.refreshAll(MainActivity.this);
+                    refreshNavBadges();
+                    toast("Cleared. No new reports in " + Models.laneTitle(laneId) + ".");
+                    fetchLane(laneId, false);
+                });
+            } catch (ApiClient.ApiException e) {
+                ui.post(() -> {
+                    wnBusyLane = null;
+                    if (e.status == 401) forceSignOutLocal();
+                    else { toast(e.getMessage()); rerenderDetailKeepScroll(); }
+                });
+            } catch (Exception e) {
+                ui.post(() -> {
+                    wnBusyLane = null;
+                    toast("Could not clear new reports.");
+                    rerenderDetailKeepScroll();
+                });
+            }
+        });
     }
 
     /** PB-289: open another report of the lane from the header archive / notice. */
@@ -3020,11 +3120,20 @@ public class MainActivity extends Activity {
                 : (lanesState != null ? lanesState.today : "");
         // PB-289 v2.6.2: United-style header + KPI strip (trips, risk flags, conflicts, briefs)
         // on the overview. Briefs keep their own hero; the briefs archive stays in TravelScreen.
+        View wnCard = whatsNewCard("travel", rows);
         if (selectedRow != null && !TravelModel.isBrief(selectedRow)) {
             body.addView(ReportKit.header(this, "travel", new ArrayList<Models.ReportRow>(), selectedRow,
                     ReportKit.state("travel", selectedRow), null, r -> openLaneRow("travel", r)), UiKit.matchWrap(0));
             UiKit.addGap(this, body, 12);
+            // PB-373: What's New (incl. unread trip briefs) right under the header.
+            if (wnCard != null) {
+                body.addView(wnCard, UiKit.matchWrap(0));
+                UiKit.addGap(this, body, 12);
+            }
             body.addView(ReportKit.kpiGrid(this, ReportDesign.travelKpis(rows), wide), UiKit.matchWrap(0));
+            UiKit.addGap(this, body, 12);
+        } else if (wnCard != null) {
+            body.addView(wnCard, UiKit.matchWrap(0));
             UiKit.addGap(this, body, 12);
         }
         TravelScreen.render(this, body, rows, selectedRow, travelState, today, wide, new TravelScreen.Actions() {
@@ -3097,6 +3206,72 @@ public class MainActivity extends Activity {
                 else ui.post(() -> toast(e.getMessage()));
             } catch (Exception e) {
                 ui.post(() -> toast("Could not download " + a.filename + "."));
+            }
+        });
+    }
+
+    /** PB-393: ticks / unticks "OK to contact vendor"; the box shows the saved state on success. */
+    private void decidePriceDrop(final Models.ReportRow row, final String rowId, final boolean ok) {
+        if (pdBusyRow != null) return;
+        pdBusyRow = rowId;
+        rerenderDetailKeepScroll();
+        bg.execute(() -> {
+            String err = null;
+            int status = 0;
+            try {
+                api.decidePriceDrop(Models.dateOf(row), rowId, ok);
+            } catch (ApiClient.ApiException e) {
+                status = e.status;
+                err = e.getMessage();
+            } catch (Exception e) {
+                err = "Could not save. Check your connection and try again.";
+            }
+            final String fErr = err;
+            final int fStatus = status;
+            ui.post(() -> {
+                pdBusyRow = null;
+                if (fStatus == 401) { forceSignOutLocal(); return; }
+                if (fErr == null) {
+                    for (String k : new String[]{"active_rows", "archived_rows"}) {
+                        org.json.JSONArray a = row.data == null ? null : row.data.optJSONArray(k);
+                        for (int i = 0; a != null && i < a.length(); i++) {
+                            org.json.JSONObject r = a.optJSONObject(i);
+                            if (r != null && rowId.equals(r.optString("row_id"))) {
+                                try { r.put("ok_to_contact_vendor", ok); } catch (Exception ignored) {}
+                            }
+                        }
+                    }
+                    toast(ok ? "OK to contact vendor saved" : "Vendor contact approval removed");
+                } else {
+                    toast(fErr);
+                }
+                rerenderDetailKeepScroll();
+            });
+        });
+    }
+
+    /** PB-393: Price Drop Report export (PDF / Excel / JSON / Markdown) to Downloads, then opens it. */
+    private void exportPriceDrop(final Models.ReportRow row, final String format) {
+        toast("Preparing export\u2026");
+        bg.execute(() -> {
+            try {
+                ApiClient.PdfResult res = api.downloadPriceDropExport(this, row.key, format);
+                ui.post(() -> {
+                    Intent view = new Intent(Intent.ACTION_VIEW);
+                    view.setDataAndType(res.uri, getContentResolver().getType(res.uri));
+                    view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    try {
+                        startActivity(view);
+                        toast("Saved " + res.displayName + " to Downloads");
+                    } catch (RuntimeException ex) {
+                        toast("Saved " + res.displayName + " to Downloads. Open it from the Files app.");
+                    }
+                });
+            } catch (ApiClient.ApiException e) {
+                if (e.status == 401) ui.post(this::forceSignOutLocal);
+                else ui.post(() -> toast(e.getMessage()));
+            } catch (Exception e) {
+                ui.post(() -> toast("Export failed. Check your connection and try again."));
             }
         });
     }
@@ -3248,12 +3423,12 @@ public class MainActivity extends Activity {
             }
             if ("sso".equals(segs.get(0)) && segs.size() >= 2) {
                 String slug = segs.get(1);
-                launchExternalApp(new Models.AppTile(slug, Models.ORIGIN, slug));
+                launchExternalApp("delivery".equals(slug) ? Models.PARCEL_DIRECTOR : new Models.AppTile(slug, Models.ORIGIN, slug));
                 renderCurrent();
                 return;
             }
             if ("ext".equals(segs.get(0)) && segs.size() >= 2 && "delivery".equals(segs.get(1))) {
-                openExternalUrl("https://delivery.appplayground.space");
+                launchExternalApp(Models.PARCEL_DIRECTOR);
                 renderCurrent();
                 return;
             }
@@ -3283,7 +3458,7 @@ public class MainActivity extends Activity {
         List<Models.AppTile> list = new ArrayList<>();
         list.add(new Models.AppTile("RegisterCalc", "https://rcalc.appplayground.space", "rcalc"));
         list.add(new Models.AppTile("Options Tracker", "https://options.appplayground.space", "options"));
-        list.add(new Models.AppTile("Delivery", "https://delivery.appplayground.space", null));
+        list.add(Models.PARCEL_DIRECTOR);
         return list;
     }
 

@@ -34,3 +34,6 @@ test/out/
 *.iml
 .DS_Store
 Thumbs.db
+
+# Sanitized snapshot of live cards data (OffersTest fixture), local only
+native-v2/test/pb375-real-cards-fixture.json

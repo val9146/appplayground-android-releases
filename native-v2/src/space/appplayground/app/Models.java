@@ -38,7 +38,7 @@ public final class Models {
      * server lane is appended after these.
      */
     public static final List<String> LANE_DISPLAY_ORDER = Arrays.asList(
-            "stock", "returns", "cards", "health", "united", "claims", "settlements", "privacy", "usage", "travel", "rep");
+            "stock", "returns", "cards", "health", "united", "claims", "settlements", "privacy", "usage", "travel", "rep", "pricedrop");
 
     /** All server lanes (no cap), in display order, unknown lanes appended in server order. */
     public static List<String> orderLanes(List<String> server) {
@@ -72,10 +72,12 @@ public final class Models {
 
     private Models() {}
 
+    public static final AppTile PARCEL_DIRECTOR = new AppTile("Parcel Director", ORIGIN + "/api/sso/launch/delivery", "delivery");
+
     public static final class AppTile {
         public final String label;
         public final String url;
-        public final String ssoSlug; // "rcalc", "options", "clothing" (PB-277), or null
+        public final String ssoSlug; // SSO slug or null for direct links
 
         public AppTile(String label, String url, String ssoSlug) {
             this.label = label;
@@ -284,7 +286,7 @@ public final class Models {
         List<AppTile> apps = new ArrayList<>();
         apps.add(new AppTile("RegisterCalc", "https://rcalc.appplayground.space", "rcalc"));
         apps.add(new AppTile("Options Tracker", "https://options.appplayground.space", "options"));
-        apps.add(new AppTile("Delivery", "https://delivery.appplayground.space", null));
+        apps.add(PARCEL_DIRECTOR);
         JSONArray aa = o.optJSONArray("apps");
         if (aa != null) {
             for (int i = 0; i < aa.length(); i++) {
@@ -478,7 +480,7 @@ public final class Models {
     }
 
     /** SSO launch slugs the app knows (server EXTRA_APPS tiles get their slug from the URL). */
-    public static final List<String> SSO_SLUGS = Arrays.asList("rcalc", "options", "clothing");
+    public static final List<String> SSO_SLUGS = Arrays.asList("rcalc", "options", "clothing", "delivery");
 
     /**
      * PB-277: tile URL -> SSO slug. Matches the app's own subdomain
@@ -985,6 +987,7 @@ public final class Models {
             if (Offers.LEGACY.equals(type)) return "Offers (legacy)";
         }
         if ("claims".equals(laneId) && "united_pay_claims".equals(type)) return "United pay claims (legacy)";
+        if ("pricedrop".equals(laneId) && "price_drop".equals(type)) return "Weekly report \u00B7 filed Tuesdays \u00B7 PurchaseBot";
         return humanLabel(type);
     }
 
@@ -1078,6 +1081,7 @@ public final class Models {
             case "settlements": return "Class Action Settlements";
             case "travel": return "Travel Reports";
             case "rep": return "Website Analytics";
+            case "pricedrop": return "Price Drop Report";
             default: return humanLabel(id);
         }
     }
@@ -1096,6 +1100,7 @@ public final class Models {
             case "settlements": return "Settlements";
             case "travel": return "Travel";
             case "rep": return "Analytics";
+            case "pricedrop": return "Price Drop";
             default: return humanLabel(id);
         }
     }
@@ -1114,6 +1119,7 @@ public final class Models {
             case "settlements": return "Robo 2";
             case "travel": return "Travel Bot";
             case "rep": return "Rep Bot";
+            case "pricedrop": return "Weekly price drops \u00B7 PurchaseBot";
             default: return "Report lane";
         }
     }
@@ -1125,6 +1131,7 @@ public final class Models {
      */
     public static String laneEyebrow(String id) {
         if ("rep".equals(id)) return "Website analytics";
+        if ("pricedrop".equals(id)) return "Weekly price drops";
         return laneSubtitle(id);
     }
 
@@ -1581,5 +1588,124 @@ public final class Models {
             try { out.put(k, v); } catch (JSONException ignored) {}
         }
         return out;
+    }
+
+    // ---- PB-373: What's New (GET /api/:lane whats_new) + Clear New ----------------
+
+    /** One changed line of a What's New section: change is added | removed | changed. */
+    public static final class WnLine {
+        public final String change, text;
+        public WnLine(String change, String text) { this.change = change; this.text = text; }
+    }
+
+    public static final class WnSection {
+        public final String section;
+        public final List<WnLine> items;
+        public final int more;
+        public WnSection(String section, List<WnLine> items, int more) {
+            this.section = section; this.items = items; this.more = more;
+        }
+    }
+
+    /** One unread report with its plain-words change summary (server whats-new.js). */
+    public static final class WhatsNew {
+        public final String key, name, title, heading, summary, updatedCt, updatedAt, kind;
+        public final int revision;
+        public final List<WnSection> sections;
+        public WhatsNew(String key, int revision, String name, String title, String heading, String summary,
+                        String updatedCt, String updatedAt, String kind, List<WnSection> sections) {
+            this.key = key; this.revision = revision; this.name = name; this.title = title;
+            this.heading = heading; this.summary = summary; this.updatedCt = updatedCt;
+            this.updatedAt = updatedAt; this.kind = kind; this.sections = sections;
+        }
+    }
+
+    /** Parses whats_new from a lane payload; missing / malformed input gives an empty list. */
+    public static List<WhatsNew> parseWhatsNew(String json) {
+        List<WhatsNew> out = new ArrayList<>();
+        try {
+            JSONArray arr = new JSONObject(json).optJSONArray("whats_new");
+            if (arr == null) return out;
+            for (int i = 0; i < arr.length() && out.size() < 50; i++) {
+                JSONObject e = arr.optJSONObject(i);
+                if (e == null) continue;
+                String key = e.optString("key", "");
+                if (key.isEmpty()) continue;
+                List<WnSection> secs = new ArrayList<>();
+                JSONArray sa = e.optJSONArray("sections");
+                for (int j = 0; sa != null && j < sa.length(); j++) {
+                    JSONObject so = sa.optJSONObject(j);
+                    if (so == null) continue;
+                    List<WnLine> lines = new ArrayList<>();
+                    JSONArray ia = so.optJSONArray("items");
+                    for (int k = 0; ia != null && k < ia.length(); k++) {
+                        JSONObject io = ia.optJSONObject(k);
+                        if (io == null) continue;
+                        lines.add(new WnLine(io.optString("change", "changed"), io.optString("text", "")));
+                    }
+                    secs.add(new WnSection(so.optString("section", ""), lines, Math.max(0, so.optInt("more", 0))));
+                }
+                out.add(new WhatsNew(key, e.optInt("revision", 1), e.optString("name", key),
+                        optStringOrNull(e, "title"), e.optString("heading", ""), e.optString("summary", ""),
+                        e.optString("updated_ct", ""), optStringOrNull(e, "updated_at"), e.optString("kind", "new"), secs));
+            }
+        } catch (Exception ignored) {
+            // An older server (no whats_new) or a bad payload never breaks the lane screen.
+        }
+        return out;
+    }
+
+    /**
+     * Keeps entries already shown (even once their report was opened and marked read) until
+     * the owner clears them; a newer revision of the same key replaces the older entry.
+     * Newest first (updated_at, then key).
+     */
+    public static List<WhatsNew> mergeWhatsNew(List<WhatsNew> shown, List<WhatsNew> fresh) {
+        List<WhatsNew> out = new ArrayList<>(shown == null ? new ArrayList<WhatsNew>() : shown);
+        if (fresh != null) {
+            for (WhatsNew e : fresh) {
+                boolean same = false;
+                for (WhatsNew x : out) if (x.key.equals(e.key) && x.revision == e.revision) { same = true; break; }
+                if (same) continue;
+                for (java.util.Iterator<WhatsNew> it = out.iterator(); it.hasNext(); ) if (it.next().key.equals(e.key)) it.remove();
+                out.add(e);
+            }
+        }
+        java.util.Collections.sort(out, (a, b) -> {
+            String ua = a.updatedAt == null ? "" : a.updatedAt, ub = b.updatedAt == null ? "" : b.updatedAt;
+            int c = ub.compareTo(ua);
+            return c != 0 ? c : b.key.compareTo(a.key);
+        });
+        return out;
+    }
+
+    /** Unread day/ reports of a lane, not counting the one on screen (it is marked read on open). */
+    public static int unreadOthers(List<ReportRow> rows, ReportRow current) {
+        int n = 0;
+        if (rows == null) return 0;
+        for (ReportRow r : rows) {
+            if (r == null || !r.unread || !r.key.startsWith("day/")) continue;
+            if (current != null && r.key.equals(current.key)) continue;
+            n++;
+        }
+        return n;
+    }
+
+    /** Display text of a line: the row tag already says Added / Removed, so a repeated leading verb is dropped. */
+    public static String wnLineText(WnLine l) {
+        String t = l == null || l.text == null ? "" : l.text;
+        String low = t.toLowerCase(java.util.Locale.US);
+        if (l != null && (("added".equals(l.change) && low.startsWith("added ")) || ("removed".equals(l.change) && low.startsWith("removed ")))) {
+            t = t.substring(t.indexOf(' ') + 1);
+            if (!t.isEmpty()) t = Character.toUpperCase(t.charAt(0)) + t.substring(1);
+        }
+        return t;
+    }
+
+    /** Row for a What's New entry key, or null. */
+    public static ReportRow rowForKey(List<ReportRow> rows, String key) {
+        if (rows == null || key == null) return null;
+        for (ReportRow r : rows) if (r != null && key.equals(r.key)) return r;
+        return null;
     }
 }

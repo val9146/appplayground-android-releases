@@ -1543,7 +1543,7 @@ public final class ReportRenderers {
     }
 
     /** Animated two-segment slider shared by Claims (PB-273) and Settlements (PB-274). */
-    private static View segmentToggle(final Context ctx, final String side, String leftText, int activeN,
+    static View segmentToggle(final Context ctx, final String side, String leftText, int activeN,
                                       String rightText, int archivedN, String unit, final SideListener listener) {
         final int pad = UiKit.dp(ctx, 4);
         final FrameLayout track = new FrameLayout(ctx);

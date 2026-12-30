@@ -96,8 +96,8 @@ try {
         New-Item -ItemType Directory -Force $TO | Out-Null
         $S = Join-Path $P 'src\space\appplayground\app'
         Invoke-Tool 'javac' @('-encoding', 'UTF-8', '-nowarn', '-cp', "$T\json.jar", '-d', $TO,
-            "$S\Models.java", "$S\DisplayText.java", "$S\HealthSources.java", "$S\HealthModel.java", "$S\Offers.java", "$S\UpdateChecker.java", "$S\ReportWatch.java", "$S\SessionPolicy.java", "$S\BiometricPolicy.java", "$S\TravelModel.java", "$S\UnitedModel.java", "$S\ReportDesign.java", "$S\Comments.java", "$S\FoldGrid.java", "$S\ProposalId.java", "$S\ReturnDecisions.java", "$S\AxisLabels.java", "$S\LedgerModel.java",
-            "$T\ParserTest.java", "$T\NotifySessionTest.java", "$T\BiometricTest.java", "$T\TravelTest.java", "$T\UnitedTest.java", "$T\ReportDesignTest.java", "$T\CommentsTest.java", "$T\ShoppedTest.java", "$T\ProposalIdTest.java", "$T\ProposalLayoutTest.java", "$T\ReturnDecisionsTest.java", "$T\ReturnLayoutTest.java", "$T\AxisLabelsTest.java", "$T\LedgerModelTest.java")
+            "$S\Models.java", "$S\DisplayText.java", "$S\HealthSources.java", "$S\HealthModel.java", "$S\Offers.java", "$S\UpdateChecker.java", "$S\ReportWatch.java", "$S\SessionPolicy.java", "$S\BiometricPolicy.java", "$S\TravelModel.java", "$S\UnitedModel.java", "$S\ReportDesign.java", "$S\Comments.java", "$S\FoldGrid.java", "$S\ProposalId.java", "$S\ReturnDecisions.java", "$S\AxisLabels.java", "$S\LedgerModel.java", "$S\PriceDropModel.java",
+            "$T\ParserTest.java", "$T\NotifySessionTest.java", "$T\BiometricTest.java", "$T\TravelTest.java", "$T\UnitedTest.java", "$T\ReportDesignTest.java", "$T\CommentsTest.java", "$T\ShoppedTest.java", "$T\ProposalIdTest.java", "$T\ProposalLayoutTest.java", "$T\ReturnDecisionsTest.java", "$T\ReturnLayoutTest.java", "$T\AxisLabelsTest.java", "$T\LedgerModelTest.java", "$T\OffersTest.java", "$T\PriceDropTest.java")
         Invoke-Tool 'java' @('-cp', "$TO;$T\json.jar", 'space.appplayground.app.ParserTest')
         Invoke-Tool 'java' @('-cp', "$TO;$T\json.jar", 'space.appplayground.app.NotifySessionTest')
         Invoke-Tool 'java' @('-cp', "$TO;$T\json.jar", 'space.appplayground.app.BiometricTest')
@@ -112,6 +112,8 @@ try {
         Invoke-Tool 'java' @('-cp', "$TO;$T\json.jar", 'space.appplayground.app.ReturnLayoutTest')
         Invoke-Tool 'java' @('-cp', "$TO;$T\json.jar", 'space.appplayground.app.AxisLabelsTest')
         Invoke-Tool 'java' @('-cp', "$TO;$T\json.jar", 'space.appplayground.app.LedgerModelTest')
+        Invoke-Tool 'java' @('-cp', "$TO;$T\json.jar", 'space.appplayground.app.OffersTest')
+        Invoke-Tool 'java' @('-cp', "$TO;$T\json.jar", 'space.appplayground.app.PriceDropTest')
     }
 } finally {
     Pop-Location

@@ -68,7 +68,7 @@ public class HubWidgetProvider extends AppWidgetProvider {
             rv.setOnClickPendingIntent(R.id.w_btn_reports, WidgetHelper.pending(ctx, "appplayground://open/reports", 102));
             rv.setOnClickPendingIntent(R.id.w_btn_rcalc, WidgetHelper.pending(ctx, "appplayground://open/sso/rcalc", 103));
             rv.setOnClickPendingIntent(R.id.w_btn_options, WidgetHelper.pending(ctx, "appplayground://open/sso/options", 104));
-            rv.setOnClickPendingIntent(R.id.w_btn_delivery, WidgetHelper.pending(ctx, "appplayground://open/ext/delivery", 105));
+            rv.setOnClickPendingIntent(R.id.w_btn_delivery, WidgetHelper.pending(ctx, "appplayground://open/sso/delivery", 105));
             WidgetHelper.applyBadge(rv, R.id.w_hub_badge, total);
             WidgetHelper.applyBadge(rv, R.id.w_rep_badge, total);
             mgr.updateAppWidget(id, rv);

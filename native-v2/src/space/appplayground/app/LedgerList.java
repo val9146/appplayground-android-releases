@@ -144,7 +144,13 @@ public final class LedgerList {
         public Flag soon;
         /** Full status shown on long-press (tooltip). */
         public Text tooltip;
+        /** PB-393: optional {row bg, 4dp left edge} per row (null = the default zebra rows). */
+        public Tint tint;
+        /** PB-393: optional filter-pill tone for a status (null = ReportDesign.tone). */
+        public java.util.function.UnaryOperator<String> tone;
     }
+
+    public interface Tint { int[] of(int i, JSONObject r); }
 
     // ---- geometry -------------------------------------------------------------------------
 
@@ -373,13 +379,15 @@ public final class LedgerList {
     }
 
     /** Background with an optional coloured 3dp left edge (open row / soon deadline). */
-    static Drawable edgeBg(Context ctx, int bg, int edge) {
+    static Drawable edgeBg(Context ctx, int bg, int edge) { return edgeBg(ctx, bg, edge, 3); }
+
+    static Drawable edgeBg(Context ctx, int bg, int edge, int edgeDp) {
         if (edge == 0) return new ColorDrawable(bg);
         GradientDrawable e = new GradientDrawable();
         e.setColor(edge);
         LayerDrawable ld = new LayerDrawable(new Drawable[]{new ColorDrawable(bg), e});
         ld.setLayerGravity(1, Gravity.START | Gravity.FILL_VERTICAL);
-        ld.setLayerWidth(1, dp(ctx, 3));
+        ld.setLayerWidth(1, dp(ctx, edgeDp));
         return ld;
     }
 
@@ -543,7 +551,7 @@ public final class LedgerList {
         host.addView(filterPill(ctx, "All", rows.size(), q.filter.isEmpty(), "", "All", () -> { q.filter = ""; refresh.run(); }));
         for (Map.Entry<String, Integer> e : counts.entrySet()) {
             final String f = e.getKey();
-            View p = filterPill(ctx, labels.get(f), e.getValue(), f.equals(q.filter), ReportDesign.tone(f), f,
+            View p = filterPill(ctx, labels.get(f), e.getValue(), f.equals(q.filter), cfg.tone != null ? cfg.tone.apply(f) : ReportDesign.tone(f), f,
                     () -> { q.filter = f.equals(q.filter) ? "" : f; refresh.run(); });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.leftMargin = dp(ctx, 6);
@@ -730,7 +738,9 @@ public final class LedgerList {
                 LinearLayout row = ReportKit.hbox(ctx);
                 row.setBaselineAligned(false);
                 int bg = open ? OPEN_BG : k % 2 == 1 ? ROW_ALT : Color.WHITE;
-                row.setBackground(edgeBg(ctx, bg, open ? ReportKit.BLUE : soon ? SOON_EDGE : 0));
+                final int[] tint = cfg.tint != null ? cfg.tint.of(i, r) : null;
+                row.setBackground(tint != null ? edgeBg(ctx, tint[0], tint[1], 4)
+                        : edgeBg(ctx, bg, open ? ReportKit.BLUE : soon ? SOON_EDGE : 0));
                 row.setMinimumHeight(dp(ctx, 34));
                 StringBuilder desc = new StringBuilder();
                 for (int c = 0; c < L.cols.size(); c++) {
@@ -770,7 +780,7 @@ public final class LedgerList {
                 unit.addView(row, UiKit.matchWrap(0));
                 if (open && cfg.detail != null) {
                     LinearLayout ex = ReportKit.vbox(ctx);
-                    ex.setBackground(edgeBg(ctx, EXP_BG, ReportKit.BLUE));
+                    ex.setBackground(tint != null ? edgeBg(ctx, tint[0], tint[1], 4) : edgeBg(ctx, EXP_BG, ReportKit.BLUE));
                     ex.setPadding(dp(ctx, 12), dp(ctx, 10), dp(ctx, 12), dp(ctx, 12));
                     ex.addView(cfg.detail.build(i, r), UiKit.matchWrap(0));
                     unit.addView(line(ctx, DIV), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));

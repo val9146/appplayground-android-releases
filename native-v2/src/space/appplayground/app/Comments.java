@@ -71,6 +71,7 @@ public final class Comments {
             case "settlements": return "Robo 2";
             case "travel": return "Travel Bot";
             case "rep": return "Rep Bot";
+            case "pricedrop": return "PurchaseBot";
             default: return Models.humanLabel(lane) + " bot";
         }
     }

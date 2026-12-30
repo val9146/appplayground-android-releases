@@ -57,12 +57,21 @@ public final class OffersScreen {
     // PB-292: "Shopped before" chip / pill (web .ofchip.ofshop, .ofshopped; --ul-em #059669).
     static final int SHOP_FG = 0xFF047857, SHOP_BG = 0xFFECFDF5, SHOP_LINE = 0xFFA7F3D0, SHOP_ON = 0xFF059669;
     static final String SHOPPED_LABEL = "Shopped before";
+    // PB-375: quick filters (web .qbox.qnew violet / .qbox.qpct amber, .qall slate).
+    static final int NEW_FG = 0xFF6D28D9, NEW_TEXT = 0xFF5B21B6, NEW_BTN_LINE = 0xFFA78BFA, NEW_LINE = 0xFFC4B5FD,
+            NEW_BG = 0xFFFAF5FF, NEW_TAG_BG = 0xFFF5F3FF;
+    static final int PCT_FG = 0xFFB45309, PCT_TEXT = 0xFF92400E, PCT_BTN_LINE = 0xFFF59E0B, PCT_LINE = 0xFFFCD34D,
+            PCT_BG = 0xFFFFFBEB;
+    static final int ALL_ON = 0xFF334155, XL_LINE = 0xFFCBD5E1;
+    static final String NEEDS_EARLIER = "Needs an earlier report to compare";
 
     /** Owner UI state kept by MainActivity across re-renders (refresh, rotation of fold). */
     public static final class State {
         public final Offers.Filter f = new Offers.Filter();
         public boolean filtersOpen = false, allOpen = false, moreOpen = false;
         public String reportKey = null;
+        /** PB-375: previous offers_v2 report of the lane (set by the lane screen before build). */
+        public Models.ReportRow prev = null;
 
         /** Reset the filters when a different report is shown. */
         public void follow(String key) {
@@ -77,7 +86,16 @@ public final class OffersScreen {
     }
 
     // ---- list entries ----------------------------------------------------------
-    static final int T_HEAD = 0, T_COLS = 1, T_ROW = 2, T_NOTE = 3, T_EMPTY = 4, T_NONE = 5, T_ALLHEAD = 6, T_MOREHEAD = 7;
+    static final int T_HEAD = 0, T_COLS = 1, T_ROW = 2, T_NOTE = 3, T_EMPTY = 4, T_NONE = 5, T_ALLHEAD = 6, T_MOREHEAD = 7,
+            T_STATUS = 8;
+
+    /** PB-375: what the quick-filter status line / row decorations need. */
+    static final class Quick {
+        boolean canNewest;
+        String added = "", prevDay = "";
+        Offers.Facets facets;
+        List<Offers.Item> items;
+    }
 
     static final class Entry {
         final int type;
@@ -95,6 +113,32 @@ public final class OffersScreen {
     }
 
     static List<Entry> entries(JSONObject x, boolean v2, List<Offers.Item> items, Offers.Filter f, long ref, State st, boolean wide) {
+        return entries(x, v2, items, f, ref, st, wide, null);
+    }
+
+    /** PB-375: status line (which quick filters are on, distinct offers · rows, top rate, honest note). */
+    static String statusText(Offers.Filter f, Quick qk, List<Offers.Item> list) {
+        boolean newOn = f.newest && qk != null && qk.canNewest;
+        if (!newOn && !f.toppct) return "";
+        List<String> parts = new ArrayList<>();
+        if (newOn) parts.add("Newest Added: offers in the " + qk.added + " report that were not in the " + qk.prevDay + " report");
+        if (f.toppct) parts.add("Top % Off: percentage-back offers only, highest % first (flat $ back excluded)");
+        StringBuilder sb = new StringBuilder(TextUtils.join(" + ", parts));
+        sb.append(" — ").append(fmt(Offers.distinctCount(list))).append(" offers · ").append(fmt(list.size())).append(" rows");
+        if (f.toppct && !list.isEmpty())
+            sb.append(" · top rate ").append(Offers.pctText(list.get(0).pct)).append(" (").append(list.get(0).merchant).append(")");
+        if (newOn && f.toppct && qk.items != null) {
+            int nRows = 0, nPct = 0;
+            for (Offers.Item i : qk.items) if (i.newest) { nRows++; if (i.pct != null) nPct++; }
+            sb.append('\n').append(nPct == nRows
+                    ? "All " + fmt(qk.facets.newestOffers) + " newest offers happen to be % offers, so turning on Top % Off keeps every one of them and only ranks them by %."
+                    : fmt(nRows - nPct) + " newest rows are flat $ offers and are hidden by Top % Off.");
+        }
+        return sb.toString();
+    }
+
+    static List<Entry> entries(JSONObject x, boolean v2, List<Offers.Item> items, Offers.Filter f, long ref, State st, boolean wide,
+                               Quick qk) {
         List<Entry> out = new ArrayList<>();
         if (items.isEmpty()) {
             Entry e = new Entry(T_EMPTY);
@@ -105,6 +149,12 @@ public final class OffersScreen {
         }
         List<Offers.Item> list = Offers.filter(items, f, ref);
         boolean active = f.active();
+        String status = statusText(f, qk, list);
+        if (!status.isEmpty()) {
+            Entry se = new Entry(T_STATUS);
+            se.text = status;
+            out.add(se);
+        }
         if (list.isEmpty()) {
             out.add(new Entry(T_NONE));
             return out;
@@ -202,13 +252,28 @@ public final class OffersScreen {
     /** PB-291: footer (the universal "Comment / Request Bot Update" card) is the last list footer. */
     public static View build(final Context ctx, final Models.ReportRow row, String today, final boolean wide, final State st,
                              View laneHeader, View footer) {
+        return build(ctx, row, today, wide, st, laneHeader, footer, st.prev);
+    }
+
+    /** PB-375: prev = Offers.previousV2(laneRows, row), the offers_v2 report "Newest Added" diffs against. */
+    public static View build(final Context ctx, final Models.ReportRow row, String today, final boolean wide, final State st,
+                             View laneHeader, View footer, Models.ReportRow prev) {
         st.follow(row != null ? row.key : null);
         final JSONObject x = row != null && row.data != null ? row.data : new JSONObject();
         final boolean v2 = row != null && Offers.isV2(row.reportType);
-        final List<Offers.Item> items = Offers.items(x, v2 ? Offers.V2 : Offers.LEGACY);
+        final java.util.Set<String> prevKeys = v2 && prev != null ? Offers.previousKeys(prev.data) : null;
+        final List<Offers.Item> items = Offers.items(x, v2 ? Offers.V2 : Offers.LEGACY, prevKeys);
         final long ref = Offers.refDay(v2 ? x : null, today);
-        final Offers.Facets facets = Offers.facets(items, x);
+        final Offers.Facets facets = prevKeys == null ? Offers.facets(items, x) : Offers.facets(items, x, prevKeys);
         final Offers.Filter f = st.f;
+        if (!facets.canNewest) f.newest = false;
+        final Quick qk = new Quick();
+        qk.canNewest = facets.canNewest;
+        qk.facets = facets;
+        qk.items = items;
+        String asOf = txt(x, "as_of");
+        qk.added = Models.fmtDay(asOf.isEmpty() ? Models.dateOf(row) : asOf);
+        qk.prevDay = prev != null ? Models.fmtDay(Models.dateOf(prev)) : "";
 
         LinearLayout container = new LinearLayout(ctx);
         container.setOrientation(LinearLayout.VERTICAL);
@@ -245,6 +310,32 @@ public final class OffersScreen {
             bar.addView(shopRow);
         }
 
+        // PB-375: one fixed-bar row, always visible: "All" + two separate bordered boxes
+        // (violet Newest Added, amber Top % Off). Cover (<520dp): two equal-width boxes,
+        // count on a second line inside each button.
+        LinearLayout quick = new LinearLayout(ctx);
+        quick.setOrientation(LinearLayout.HORIZONTAL);
+        quick.setGravity(Gravity.CENTER_VERTICAL);
+        quick.setPadding(0, UiKit.dp(ctx, 8), 0, 0);
+        final Button allBtn = chipButton(ctx, "All", false);
+        quick.addView(allBtn);
+        final Button newBtn = quickButton(ctx);
+        final Button pctBtn = quickButton(ctx);
+        LinearLayout newBox = quickBox(ctx, NEW_LINE, NEW_BG), pctBox = quickBox(ctx, PCT_LINE, PCT_BG);
+        newBox.addView(newBtn, wide ? new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                : new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        pctBox.addView(pctBtn, wide ? new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                : new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        for (LinearLayout b : new LinearLayout[]{newBox, pctBox}) {
+            LinearLayout.LayoutParams qlp = wide
+                    ? new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    : new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            qlp.leftMargin = UiKit.dp(ctx, wide ? 8 : 6);
+            quick.addView(b, qlp);
+        }
+        newBtn.setEnabled(facets.canNewest);
+        bar.addView(quick);
+
         LinearLayout row2 = new LinearLayout(ctx);
         row2.setOrientation(LinearLayout.HORIZONTAL);
         row2.setGravity(Gravity.CENTER_VERTICAL);
@@ -257,6 +348,14 @@ public final class OffersScreen {
         count.setPadding(UiKit.dp(ctx, 11), UiKit.dp(ctx, 5), UiKit.dp(ctx, 11), UiKit.dp(ctx, 5));
         count.setContentDescription("Filtered count");
         row2.addView(count);
+        // PB-375: distinct-offer label next to the count (wide screens only).
+        final TextView countD = new TextView(ctx);
+        countD.setTextColor(SLATE);
+        countD.setTypeface(Typeface.DEFAULT_BOLD);
+        countD.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        countD.setPadding(UiKit.dp(ctx, 8), 0, 0, 0);
+        countD.setSingleLine(true);
+        if (wide) row2.addView(countD);
         View spacer = new View(ctx);
         row2.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
         final Button filtersBtn = chipButton(ctx, "", false);
@@ -284,9 +383,11 @@ public final class OffersScreen {
         for (View h : headerViews(ctx, row, x, v2, items, ref, wide)) lv.addHeaderView(h, null, false);
         final List<Entry> data = new ArrayList<>();
         final Adapter adapter = new Adapter(ctx, data, ref, wide);
+        adapter.added = qk.added;
         final Runnable[] refresh = new Runnable[1];
+        final Runnable[] buildPanelRef = new Runnable[1];
         adapter.onToggleAll = () -> { st.allOpen = !st.allOpen; refresh[0].run(); };
-        adapter.onReset = () -> { f.reset(); search.setText(""); refresh[0].run(); };
+        adapter.onReset = () -> { f.reset(); search.setText(""); if (buildPanelRef[0] != null) buildPanelRef[0].run(); refresh[0].run(); };
         if (footer != null) {
             // Typing in the footer card must not lose focus to the list.
             lv.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
@@ -297,9 +398,34 @@ public final class OffersScreen {
 
         refresh[0] = () -> {
             data.clear();
-            data.addAll(entries(x, v2, items, f, ref, st, wide));
-            int shown = Offers.filter(items, f, ref).size();
+            data.addAll(entries(x, v2, items, f, ref, st, wide, qk));
+            List<Offers.Item> shownList = Offers.filter(items, f, ref);
+            int shown = shownList.size();
             count.setText(Offers.showing(shown, items.size()));
+            boolean newOn = f.newest && facets.canNewest;
+            adapter.showNew = newOn;
+            adapter.showPct = f.toppct;
+            countD.setText(newOn || f.toppct
+                    ? fmt(Offers.distinctCount(shownList)) + (newOn && f.toppct ? " new % offers" : newOn ? " new offers" : " % offers")
+                    + " · " + fmt(shown) + " rows" : "");
+            countD.setVisibility(newOn || f.toppct ? View.VISIBLE : View.GONE);
+            boolean anyQuick = newOn || f.toppct;
+            styleAllChip(ctx, allBtn, !anyQuick);
+            allBtn.setContentDescription("All, clear Newest Added and Top % Off, " + (anyQuick ? "off" : "on"));
+            String newCount = facets.canNewest
+                    ? (wide ? fmt(facets.newestOffers) + " new offers · " + fmt(facets.newestRows) + " rows" : fmt(facets.newestOffers) + " new offers")
+                    : "—";
+            newBtn.setText(quickText(ctx, "NEW", "Newest Added", newCount, wide, newOn, NEW_FG, NEW_LINE, NEW_TAG_BG));
+            styleNewChip(ctx, newBtn, newOn, facets.canNewest);
+            newBtn.setContentDescription(facets.canNewest
+                    ? "Newest Added, " + fmt(facets.newestOffers) + " new offers, " + fmt(facets.newestRows) + " rows, not in the "
+                    + qk.prevDay + " report, " + (newOn ? "on" : "off")
+                    : "Newest Added, unavailable, " + NEEDS_EARLIER + ", off");
+            String pctCount = wide ? fmt(facets.pctOffers) + " % offers · " + fmt(facets.pctRows) + " rows" : fmt(facets.pctOffers) + " % offers";
+            pctBtn.setText(quickText(ctx, "%", "Top % Off", pctCount, wide, f.toppct, PCT_FG, PCT_LINE, PCT_BG));
+            stylePctChip(ctx, pctBtn, f.toppct);
+            pctBtn.setContentDescription("Top % Off, " + fmt(facets.pctOffers) + " percentage offers, " + fmt(facets.pctRows)
+                    + " rows, highest percent first, " + (f.toppct ? "on" : "off"));
             int n = activeFilterCount(f);
             filtersBtn.setText((st.filtersOpen ? "Filters ▴" : "Filters ▾") + (n > 0 ? " (" + n + ")" : ""));
             styleChip(ctx, filtersBtn, n > 0);
@@ -346,7 +472,22 @@ public final class OffersScreen {
             sortLabels.add("Soonest expiring");
             sortLabels.add("Highest value");
             sortLabels.add("Merchant A–Z");
-            panel.addView(sortSpinner(ctx, sortLabels, sortKeys, f.sort, v -> { f.sort = v; refresh[0].run(); }));
+            View sortView = sortSpinner(ctx, sortLabels, sortKeys, f.sort, v -> { f.sort = v; refresh[0].run(); });
+            // PB-375: Top % Off takes over the order; the chosen Sort is kept and applies again after.
+            if (f.toppct) {
+                setTreeEnabled(sortView, false);
+                sortView.setAlpha(0.55f);
+            }
+            panel.addView(sortView);
+            if (f.toppct) {
+                TextView sn = new TextView(ctx);
+                sn.setText("Top % Off is on — ranked highest % first");
+                sn.setTextColor(PCT_FG);
+                sn.setTypeface(Typeface.DEFAULT_BOLD);
+                sn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                sn.setPadding(0, UiKit.dp(ctx, 3), 0, 0);
+                panel.addView(sn);
+            }
             if (facets.quicken) {
                 CheckBox cb = new CheckBox(ctx);
                 cb.setText("Quicken matched only");
@@ -357,6 +498,10 @@ public final class OffersScreen {
             }
         };
         if (shopBtn != null) shopBtn.setOnClickListener(v -> { f.shopped = !f.shopped; refresh[0].run(); });
+        // PB-375: All clears only the two quick toggles; Reset (below) clears everything incl. both.
+        allBtn.setOnClickListener(v -> { f.newest = false; f.toppct = false; buildPanel[0].run(); refresh[0].run(); });
+        newBtn.setOnClickListener(v -> { if (!facets.canNewest) return; f.newest = !f.newest; refresh[0].run(); });
+        pctBtn.setOnClickListener(v -> { f.toppct = !f.toppct; buildPanel[0].run(); refresh[0].run(); });
         filtersBtn.setOnClickListener(v -> { st.filtersOpen = !st.filtersOpen; buildPanel[0].run(); refresh[0].run(); });
         reset.setOnClickListener(v -> {
             f.reset();
@@ -374,9 +519,92 @@ public final class OffersScreen {
                 refresh[0].run();
             }
         });
+        buildPanelRef[0] = buildPanel[0];
         buildPanel[0].run();
         refresh[0].run();
         return container;
+    }
+
+    private static void setTreeEnabled(View v, boolean on) {
+        v.setEnabled(on);
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) setTreeEnabled(g.getChildAt(i), on);
+        }
+    }
+
+    // ---- PB-375 quick-filter widgets -------------------------------------------------
+    /** A separate 1px bordered box (web .qbox) holding one quick-filter button. */
+    static LinearLayout quickBox(Context ctx, int line, int bg) {
+        LinearLayout b = new LinearLayout(ctx);
+        b.setOrientation(LinearLayout.HORIZONTAL);
+        b.setGravity(Gravity.CENTER_VERTICAL);
+        b.setBackground(UiKit.roundRect(bg, line, UiKit.dp(ctx, 1), UiKit.dp(ctx, 6)));
+        int p = UiKit.dp(ctx, 3);
+        b.setPadding(p, p, p, p);
+        return b;
+    }
+
+    static Button quickButton(Context ctx) {
+        Button b = new Button(ctx);
+        b.setAllCaps(false);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        b.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        b.setPadding(UiKit.dp(ctx, 8), UiKit.dp(ctx, 4), UiKit.dp(ctx, 8), UiKit.dp(ctx, 4));
+        b.setMinHeight(UiKit.dp(ctx, 34));
+        b.setMinimumHeight(UiKit.dp(ctx, 34));
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setStateListAnimator(null);
+        return b;
+    }
+
+    /** "[NEW] Newest Added  7 new offers · 15 rows" (cover: the count on a second line). */
+    static CharSequence quickText(Context ctx, String tag, String name, String countText, boolean wide, boolean on,
+                                  int fg, int line, int tagBg) {
+        SpannableStringBuilder sb = new SpannableStringBuilder();
+        sb.append(tag);
+        sb.setSpan(on ? new PillSpan(ctx, Color.WHITE, Color.WHITE, fg, 10f, false)
+                : new PillSpan(ctx, tagBg, line, fg, 10f, false), 0, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sb.append(' ').append(name);
+        int a = sb.length();
+        sb.append(wide ? "  " : "\n").append(countText);
+        sb.setSpan(new android.text.style.StyleSpan(Typeface.NORMAL), a, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sb.setSpan(new android.text.style.RelativeSizeSpan(wide ? 1f : 0.92f), a, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return sb;
+    }
+
+    /** Newest Added: violet (web .qnew .qbtn). Disabled (no earlier report) = faded. */
+    static void styleNewChip(Context ctx, Button b, boolean on, boolean enabled) {
+        b.setTextColor(on ? Color.WHITE : NEW_TEXT);
+        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        b.setBackground(UiKit.roundRect(on ? NEW_FG : Color.WHITE, on ? NEW_FG : NEW_BTN_LINE, UiKit.dp(ctx, 1), UiKit.dp(ctx, 4)));
+        b.setAlpha(enabled ? 1f : 0.55f);
+    }
+
+    /** Top % Off: amber (web .qpct .qbtn). */
+    static void stylePctChip(Context ctx, Button b, boolean on) {
+        b.setTextColor(on ? Color.WHITE : PCT_TEXT);
+        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        b.setBackground(UiKit.roundRect(on ? PCT_FG : Color.WHITE, on ? PCT_FG : PCT_BTN_LINE, UiKit.dp(ctx, 1), UiKit.dp(ctx, 4)));
+    }
+
+    /** "All" (web .qall): slate when neither quick filter is on. */
+    static void styleAllChip(Context ctx, Button b, boolean on) {
+        b.setTextColor(on ? Color.WHITE : SLATE);
+        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        b.setStateListAnimator(null);
+        b.setBackground(UiKit.roundRect(on ? ALL_ON : Color.WHITE, on ? ALL_ON : XL_LINE, UiKit.dp(ctx, 1), UiKit.dp(ctx, 6)));
+    }
+
+    /** Offer text with an amber "50%" badge in front while Top % Off is on (web .ofpct). */
+    static CharSequence offerText(Context ctx, Offers.Item it, boolean showPct) {
+        String o = it.offer.isEmpty() ? "—" : it.offer;
+        if (!showPct || it.pct == null) return o;
+        SpannableStringBuilder sb = new SpannableStringBuilder(Offers.pctText(it.pct));
+        sb.setSpan(new PillSpan(ctx, PCT_BG, PCT_BTN_LINE, PCT_TEXT, 12f, false), 0, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sb.append(' ').append(o);
+        return sb;
     }
 
     static int activeFilterCount(Offers.Filter f) {
@@ -550,12 +778,32 @@ public final class OffersScreen {
 
     /** Merchant name plus a subtle "Shopped before" pill when the row matches (web .ofshopped). */
     static CharSequence merchantText(Context ctx, Offers.Item it, String more) {
+        return merchantText(ctx, it, more, false, "");
+    }
+
+    /** PB-375: plus a violet NEW pill and an "Added <as_of>" line while Newest Added is on. */
+    static CharSequence merchantText(Context ctx, Offers.Item it, String more, boolean showNew, String added) {
         SpannableStringBuilder sb = new SpannableStringBuilder(it.merchant.isEmpty() ? "—" : it.merchant);
+        boolean isNew = showNew && it.newest;
+        if (isNew) {
+            sb.append(' ');
+            int a = sb.length();
+            sb.append("NEW");
+            sb.setSpan(new PillSpan(ctx, NEW_FG, NEW_FG, Color.WHITE, 10f, false), a, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
         if (it.shopped) {
             sb.append(' ');
             int a = sb.length();
             sb.append(SHOPPED_LABEL);
             sb.setSpan(new PillSpan(ctx), a, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        if (isNew && added != null && !added.isEmpty()) {
+            sb.append('\n');
+            int a = sb.length();
+            sb.append("Added ").append(added);
+            sb.setSpan(new android.text.style.ForegroundColorSpan(NEW_FG), a, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            sb.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), a, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            sb.setSpan(new android.text.style.RelativeSizeSpan(0.85f), a, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         if (more != null && !more.isEmpty()) sb.append('\n').append(more);
         return sb;
@@ -564,13 +812,24 @@ public final class OffersScreen {
     /** Rounded green pill drawn in-line (never breaks inside; the line can wrap before it). */
     static final class PillSpan extends ReplacementSpan {
         final float textPx, padH, padV, gap, stroke;
+        final int bgColor, lineColor, fgColor;
+        final boolean round;
 
         PillSpan(Context ctx) {
-            textPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 10.5f, ctx.getResources().getDisplayMetrics());
-            padH = UiKit.dp(ctx, 7);
+            this(ctx, SHOP_BG, SHOP_LINE, SHOP_FG, 10.5f, true);
+        }
+
+        /** PB-375: colored variant (violet NEW pill, amber % badge / tag); round=false = 3dp corners. */
+        PillSpan(Context ctx, int bg, int line, int fg, float sp, boolean round) {
+            textPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, ctx.getResources().getDisplayMetrics());
+            padH = UiKit.dp(ctx, round ? 7 : 5);
             padV = UiKit.dp(ctx, 1.5f);
             gap = UiKit.dp(ctx, 2);
             stroke = UiKit.dp(ctx, 1);
+            bgColor = bg;
+            lineColor = line;
+            fgColor = fg;
+            this.round = round;
         }
 
         private Paint pillPaint(Paint base) {
@@ -594,16 +853,16 @@ public final class OffersScreen {
             float h = (fm.descent - fm.ascent) + padV * 2;
             float cy = y + (paint.descent() + paint.ascent()) / 2f;
             RectF r = new RectF(x + gap, cy - h / 2f, x + gap + w + padH * 2, cy + h / 2f);
-            float rad = h / 2f;
+            float rad = round ? h / 2f : stroke * 3f;
             Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
             bg.setStyle(Paint.Style.FILL);
-            bg.setColor(SHOP_BG);
+            bg.setColor(bgColor);
             c.drawRoundRect(r, rad, rad, bg);
             bg.setStyle(Paint.Style.STROKE);
             bg.setStrokeWidth(stroke);
-            bg.setColor(SHOP_LINE);
+            bg.setColor(lineColor);
             c.drawRoundRect(r, rad, rad, bg);
-            p.setColor(SHOP_FG);
+            p.setColor(fgColor);
             c.drawText(text, start, end, r.left + padH, cy - (fm.ascent + fm.descent) / 2f, p);
         }
     }
@@ -682,6 +941,9 @@ public final class OffersScreen {
         final long ref;
         final boolean wide;
         Runnable onToggleAll, onReset;
+        /** PB-375: row decorations while the quick filters are on. */
+        boolean showNew, showPct;
+        String added = "";
 
         Adapter(Context ctx, List<Entry> data, long ref, boolean wide) {
             this.ctx = ctx; this.data = data; this.ref = ref; this.wide = wide;
@@ -689,7 +951,7 @@ public final class OffersScreen {
         @Override public int getCount() { return data.size(); }
         @Override public Object getItem(int i) { return data.get(i); }
         @Override public long getItemId(int i) { return i; }
-        @Override public int getViewTypeCount() { return 8; }
+        @Override public int getViewTypeCount() { return 9; }
         @Override public int getItemViewType(int i) { return data.get(i).type; }
         @Override public boolean areAllItemsEnabled() { return false; }
         @Override public boolean isEnabled(int i) { return false; }
@@ -771,6 +1033,20 @@ public final class OffersScreen {
                     t.setBackground(UiKit.roundRect(BG2, LINE, UiKit.dp(ctx, 1), UiKit.dp(ctx, 10)));
                     t.setPadding(UiKit.dp(ctx, 11), UiKit.dp(ctx, 9), UiKit.dp(ctx, 11), UiKit.dp(ctx, 9));
                     return barred(e.bar, t, 8);
+                }
+                case T_STATUS: {
+                    // PB-375: web .qstatus (1px slate border, white).
+                    TextView t = new TextView(ctx);
+                    t.setText(e.text);
+                    t.setTextColor(0xFF334155);
+                    t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+                    t.setBackground(UiKit.roundRect(Color.WHITE, XL_LINE, UiKit.dp(ctx, 1), UiKit.dp(ctx, 6)));
+                    t.setPadding(UiKit.dp(ctx, 12), UiKit.dp(ctx, 8), UiKit.dp(ctx, 12), UiKit.dp(ctx, 8));
+                    t.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+                    LinearLayout wrap = new LinearLayout(ctx);
+                    wrap.setPadding(0, UiKit.dp(ctx, 12), 0, 0);
+                    wrap.addView(t, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                    return wrap;
                 }
                 case T_NONE: {
                     LinearLayout c = ReportKit.card(ctx, 18);
@@ -882,9 +1158,10 @@ public final class OffersScreen {
                     else if ("expires".equals(k)) v = expText(it);
                     else v = it.field(k);
                     if ("merchant".equals(k)) {
-                        // PB-292: "Shopped before" pill next to the merchant name.
-                        t.setText(merchantText(ctx, it, it.more.isEmpty() ? null : moreText(it)));
-                    } else t.setText(v.isEmpty() ? "—" : v);
+                        // PB-292: "Shopped before" pill next to the merchant name (PB-375: + NEW / Added).
+                        t.setText(merchantText(ctx, it, it.more.isEmpty() ? null : moreText(it), showNew, added));
+                    } else if ("cashback_offer".equals(k)) t.setText(offerText(ctx, it, showPct));
+                    else t.setText(v.isEmpty() ? "—" : v);
                     boolean q = ("already_pays".equals(k) || "prior_shopping".equals(k) || "quicken_note".equals(k)) && Offers.quickenYes(v);
                     if (i > 0) {
                         t.setTextColor(q ? GREEN_FG : INK);
@@ -893,8 +1170,8 @@ public final class OffersScreen {
                 }
             } else {
                 h.box.setBackground(UiKit.roundRect(e.alt ? CREAM : Color.WHITE, LINE, UiKit.dp(ctx, 1), UiKit.dp(ctx, 10)));
-                h.merchant.setText(merchantText(ctx, it, null));
-                h.offer.setText(it.offer.isEmpty() ? "—" : it.offer);
+                h.merchant.setText(showNew ? merchantText(ctx, it, null, true, added) : merchantText(ctx, it, null));
+                h.offer.setText(offerText(ctx, it, showPct));
                 h.offer.setVisibility(it.offer.isEmpty() ? View.GONE : View.VISIBLE);
                 setLabeled(h.cards, "CARD(S)", it.cards.replaceAll("\\s*;\\s*", "\n"));
                 setLabeled(h.expires, "EXPIRES", expText(it));
